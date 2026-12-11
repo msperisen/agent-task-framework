@@ -886,7 +886,7 @@ test('herdr sweep (v2): closes finished agents, never relaunches them, nudges th
     const st = { title: 'P', id: 'p1', tasks: { T2: { title: 'ui' } } };
     assert.match(nudgeText(st, { id: 'lead' }, [{ task: 'T2', reason: 'changes' }], [{ id: 'T3', owner: 'st' }]), /T2 changes \(ui\); T3 stalled .*atf spawn <id>/);
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 test('herdr restore: after a restart the coordinator is relaunched in place, stale agents closed, the board reopened', async () => {
@@ -945,7 +945,7 @@ test('herdr restore: after a restart the coordinator is relaunched in place, sta
     assert.equal(reg[`${root}#lead`].pane, 'w1:p9');
     assert.equal(reg[`${root}#be`].pane, null);
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 test('herdr coordinate: in the plan workspace while it exists, else a new one for the project', async () => {
@@ -994,7 +994,7 @@ test('herdr coordinate: in the plan workspace while it exists, else a new one fo
     assert.match(log2, /pane close w8:p1/);
     assert.deepEqual([reused.pane, reused.leftover], ['w8:p2', null]);
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 test('herdr notifications: once per item that needs the human; terminal toast, bell and progress mark', async () => {
@@ -1078,7 +1078,7 @@ test('herdr notifications: once per item that needs the human; terminal toast, b
     assert.equal(old.outdated, true);
     assert.equal(old.sent, 0);
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -1136,7 +1136,7 @@ test('herdr board: a restored "ATF board" pane without a running board is not a 
     await new Promise((r) => child.on('exit', r));
     assert.equal(isLiveBoard(pane), false, 'board process gone');
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -1191,7 +1191,7 @@ test('herdr sessions: filed on the tasks a launched agent works on, not on a gue
     assert.equal(run(['show', 'T3']).sessions.be?.ref, 'sess-1');
     assert.equal(run(['show', 'T2']).sessions.be, undefined, 'not on a task it did not touch');
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -1336,7 +1336,7 @@ test('herdr board: the picker claims ctrl+h/j/k/l from pane-navigation plugins o
     claimNavKeys(false);
     assert.equal(fs.readFileSync(marker, 'utf8'), '1');
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -1388,7 +1388,7 @@ test('herdr sweep: never nudges a same-named agent of another project', async ()
     lifecycleSweep(root);
     assert.match(fs.readFileSync(calls, 'utf8'), /agent prompt w9:p1 \[ATF\][^\n]*T1 blocked/);
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -2059,14 +2059,23 @@ test('board text field, vi mode: motions, operators, text objects, visual, undo,
 });
 
 /** Run `fn` with ATF env vars set for the in-process adapters, restoring the env after. */
+/**
+ * Puts the environment back as it was (`saved`: a copy, `{ ...process.env }`), in place:
+ * never `process.env = saved`. That would make process.env a plain object, and what tests
+ * change in it afterwards (PATH: a fake program first) would no longer reach the process's
+ * real environment, where a child process's program is looked up (macOS).
+ */
+function restoreEnv(saved) {
+  for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+  Object.assign(process.env, saved);
+}
 async function withEnv(vars, fn) {
   const saved = { ...process.env };
   Object.assign(process.env, vars);
   try {
     return await fn();
   } finally {
-    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
-    Object.assign(process.env, saved);
+    restoreEnv(saved);
   }
 }
 
@@ -3126,7 +3135,7 @@ test('harness settings: the plan’s harness and its model / thinking, else the 
     assert.deepEqual(harnessArgs(AGENT_KINDS.opencode, 'opencode', { model: 'm', thinking: 'high' }, (m) => notes.push(m)), [], 'opencode 2: the model goes in its config');
     assert.match(notes[0], /opencode takes no thinking level/);
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -3177,7 +3186,7 @@ test('agent definitions: the harness’s NAME.agent.md files, passed as --agent 
     // a harness without agent definitions refuses one
     assert.throws(() => launchAgent({ backend, root, planId, taskId: 'T1', name: 'cx', kind: 'codex' }), /codex takes no agent definitions/);
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -3233,7 +3242,7 @@ test('model menu: the coordinator picks a model per task from the human’s menu
     assert.equal(opened.at(-1).kind, 'pi');
     assert.ok(!args().includes('gpt-5-mini'), args());
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -3301,7 +3310,7 @@ test('human actions (src/actions.mjs): what the board and the web UI write', asy
     const evs = fs.readFileSync(path.join(root, 'plans', planId, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
     assert.ok(evs.slice(-7).every((e) => e.actor.id === 'human' && e.actor.role === 'human'), 'all written as the human');
   } finally {
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -3461,7 +3470,7 @@ process.stdin.on('data', (d) => process.stdout.write('got ' + JSON.stringify(Str
     try {
       call({ op: 'shutdown' });
     } catch {}
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -3898,7 +3907,7 @@ test('atf-web: sign-in, overview with what needs you, actions as the human, live
     try {
       call({ op: 'shutdown' });
     } catch {}
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -3960,7 +3969,7 @@ test('atf-web stops ATF: the session daemon (its sessions, the sync) stops with 
     try {
       call({ op: 'shutdown' });
     } catch {}
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -4048,7 +4057,7 @@ test('atf-web: herdr’s agents count as running; their panes are mirrored and t
     try {
       call({ op: 'shutdown' });
     } catch {}
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -4143,7 +4152,7 @@ test('atf-web: live runs, changes without .atf, the file viewer stays in the pro
     try {
       call({ op: 'shutdown' });
     } catch {}
-    process.env = saved;
+    restoreEnv(saved);
   }
 });
 
@@ -5636,7 +5645,7 @@ test("a coordinator's focus: a task as its implementation plan (its parts, check
   assert.equal(st.actors[name].focus, 'T1');
 
   // its status: its task; --all: the whole plan
-  const s1 = execFileSync('node', [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'atf.mjs'), 'status'], { cwd: dir, env: { ...process.env, ATF_DIR: '', ATF_PLAN: '', NO_COLOR: '1', ATF_ROLE: 'coordinator', ...fc } }).toString();
+  const s1 = execFileSync('node', [ATF, 'status'], { cwd: dir, env: { ...process.env, ATF_DIR: '', ATF_PLAN: '', NO_COLOR: '1', ATF_ROLE: 'coordinator', ...fc } }).toString();
   assert.match(s1, /T1 Fees.*your focus/);
   assert.ok(s1.includes('T1.1.1') && !s1.includes('Emails'), 'its subtree only');
   assert.match(s1, /the plan: 3 top-level tasks/);
