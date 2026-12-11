@@ -133,6 +133,8 @@ function fileHit(file, project, run) {
  * opts.diff {key, task}: with that task's diff of it shown (task null: the plan's).
  */
 export const openFile = (atf, root, file, opts) => openIn(atf, root, file, opts);
+/** A folder of a project (a task directory, a repository; "opens": ["folder"]): shown open and selected in the tree. */
+export const openFolder = (atf, root, dir) => openIn(atf, root, dir, { folder: true });
 async function openIn(atf, root, file, opts = null) {
   pending = { root, file, opts };
   await atf.switchTo('files');
@@ -266,6 +268,17 @@ export default function mount(host, atf) {
   /** A file from elsewhere (the search): its project, its folders opened, the file shown. */
   function openAt(root, path, opts = null) {
     if (root !== S.root) setRoot(root, true);
+    if (opts?.folder) {
+      // the folder and its parents open, the folder selected and in view
+      const parts = path ? path.split('/') : [];
+      for (let i = 1; i <= parts.length; i++) {
+        const d = parts.slice(0, i).join('/');
+        if (!S.open.has(d)) (S.open.add(d), S.dirs.has(d) || loadDir(d));
+      }
+      S.sel = path;
+      S.reveal = true;
+      return draw();
+    }
     const parts = path.split('/');
     for (let i = 1; i < parts.length; i++) {
       const d = parts.slice(0, i).join('/');

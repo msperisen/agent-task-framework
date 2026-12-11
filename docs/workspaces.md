@@ -78,7 +78,7 @@ you) stays the cockpit's: your workspace links to it.
 | `search` | | `true`: `client.mjs` exports `search(atf, q)` (see [Adding to the search](#adding-to-the-search)) |
 | `settings` | | its own settings (see [Settings of its own](#settings-of-its-own)) |
 | `terminals` | | `true`: it shows terminals itself (Shells): the frame's terminal panel is not there in it (no rail button, `ctrl+\`` does nothing), and `client.mjs`'s export `showTerminal(atf, id)` shows what the frame would show in the panel (a coordinator's terminal from Needs you, `g`, the search) (see [Terminals in your area](#terminals-in-your-area)) |
-| `opens` | | `["file"]`: `client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>" (see [Opening what the cockpit shows](#opening-what-the-cockpit-shows)) |
+| `opens` | | what it can open of a project: `"file"` (`client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>"), `"folder"` (exports `openFolder(atf, root, dir, opts)`; task directories and repositories offer it). See [Opening what the cockpit shows](#opening-what-the-cockpit-shows) |
 
 ## The page part: `client.mjs`
 
@@ -238,6 +238,27 @@ argument, `{diff: {key, task}}` (the plan's key, the task: `null` for the plan's
 it can show that diff (Files shows it in place of the file). Like `search`, `openFile` can
 be called before your workspace was ever shown: keep what to open until `mount` ran
 (Files does).
+
+With `"folder"` in `opens`, `client.mjs` exports `openFolder`: a task's directory (on its
+page, and under *Task directories* on its plan's) and a repository in the project folder
+(*Repositories*) then offer "Open in <title>" too:
+
+```js
+export async function openFolder(atf, root, dir, opts) {
+  await atf.switchTo('<name>');
+  /* then show folder `dir` of project `root` */
+}
+```
+
+`dir` is relative to the project's folder (`''`: the folder itself). For a task directory,
+`opts` is `{key, task, repos}`: the plan, the task, and the names of the repositories in
+the directory (an IDE opens the repository when there is one: Files opens the directory).
+
+**Nothing in a plan names a workspace.** Tasks hold things (a file, a folder); the frame
+asks the installed workspaces which of them open that kind, when it draws the button. None
+installed (or all switched off): no button. Several: the one picked last is the button,
+`▾` offers the others (remembered in the browser). A workspace installed later, or one
+that replaces another, gets the buttons with no change to any plan or task.
 
 ## Settings of its own
 

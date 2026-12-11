@@ -3494,6 +3494,8 @@ initPages({
   sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
   fileOpeners: () => ws.openers('file').map((o) => ({ title: o.title, icon: o.icon, run: (root, path, opts) => (drawer.close(), o.fn(root, path, opts)) })),
+  // workspaces that open a folder of a project (a task directory, a repository): "opens": ["folder"]
+  folderOpeners: () => ws.openers('folder').map((o) => ({ name: o.name, title: o.title, icon: o.icon, run: (root, dir, opts) => (drawer.close(), o.fn(root, dir, opts)) })),
   treeRow,
   shortPath,
   taskFull,

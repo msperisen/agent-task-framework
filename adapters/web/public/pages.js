@@ -1,7 +1,7 @@
 // The inspector's views: a task, a plan, a task's live view, a file, a diff. Each renders
 // into the inspector's body from the page's state (ctx, from app.js) and keeps its own
 // runtime state in view.rt (a draft being written, the live view's data, …).
-import { h, ago, first, api, q, toast, docName } from './util.js';
+import { h, ago, first, api, q, toast, docName, menu } from './util.js';
 import { renderMarkdown, codeBlock, diffBlock, langOf, prose } from './viewer.js';
 
 export const STATUS_ICON = { todo: '○', in_progress: '◐', blocked: '⊘', review: '◎', done: '●', failed: '✗', cancelled: '–' };
@@ -213,6 +213,7 @@ function taskPage(tab, p) {
     heldFact(p, t, tab),
     focusFact(p, t),
     t.workspace ? h('span', { class: 'mono', title: `its directory: ${t.workspace.name}, on branch ${t.workspace.branch}` }, `⎇ ${t.workspace.branch}`) : '',
+    t.workspace ? folderOpen(p.root, t.workspace.name, { key: p.key, task: t.id, repos: (t.workspace.repos || []).map((r) => r.name) }) : '',
     modelFact(t, agent),
     t.status === 'in_progress' && t.percent != null ? h('span', {}, `${t.percent}%`) : '',
     h('span', {}, `updated ${ago(t.updated_at)} ago`),
@@ -422,6 +423,7 @@ function teamSections(p) {
             h('span', { class: `s-${w.status}` }, STATUS_ICON[w.status] ?? ''),
             h('span', { class: 'm' }, h('b', {}, w.task), ' ', h('span', { class: 'mono' }, w.name), h('span', { class: 'dim' }, `  ⎇ ${w.branch} · ${w.repos.map((r) => r.name).join(', ') || 'no repositories'}`)),
             h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
+            w.here === false ? '' : folderOpen(p.root, w.name, { key: p.key, task: w.task, repos: w.repos.map((r) => r.name) }),
           ),
         )),
         ...(tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
@@ -429,6 +431,23 @@ function teamSections(p) {
       ),
     );
   return out;
+}
+/**
+ * "Open in <workspace>" for a folder of a project (`dir`: relative to its folder), from the
+ * workspaces that open folders ("opens": ["folder"]): none installed, nothing shown. With
+ * several, the one picked last is the button and ▾ offers the others. Tasks name no workspace.
+ */
+const OPENER = 'atf.open.folder';
+function folderOpen(root, dir, opts = {}) {
+  const all = ctx.folderOpeners?.() || [];
+  if (!all.length) return '';
+  const last = localStorage.getItem(OPENER);
+  const list = [...all].sort((a, b) => (b.name === last) - (a.name === last));
+  const run = (o) => (e) => (e?.stopPropagation?.(), localStorage.setItem(OPENER, o.name), o.run(root, dir, opts));
+  const main = list[0];
+  return h('span', { class: 'opener', onclick: (e) => e.stopPropagation() },
+    h('button', { class: 'btn', title: `open ${dir || 'the project folder'} in the ${main.title} workspace (the details close)`, onclick: run(main) }, `${main.icon || '▣'} Open in ${main.title}`),
+    list.length > 1 ? h('button', { class: 'btn', title: 'open it in another workspace', onclick: (e) => (e.stopPropagation(), menu(e, list.slice(1).map((o) => ({ label: `${o.icon || '▣'} Open in ${o.title}`, run: () => run(o)() })))) }, '▾') : '');
 }
 /** Repositories (src/workspace.mjs, repositoriesOf) as rows: name, where it is, its tasks (each opens), here or not. */
 function reposRows(p, repos, { tasks = true } = {}) {
@@ -441,6 +460,7 @@ function reposRows(p, repos, { tasks = true } = {}) {
         tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its task directory has it, no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (directory)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ` ⎇ ${x.branch}`) : ''))) : '',
         !tasks && branches.length ? h('span', { class: 'dim mono' }, `  ⎇ ${branches.join(', ')}`) : ''),
       h('span', { class: r.here === false ? 'c-yellow' : 'dim' }, r.here === false ? 'not on this devpod' : r.here ? 'here' : ''),
+      r.here && r.path ? folderOpen(p.root, r.path === '.' ? '' : r.path, { key: p.key }) : '',
     );
   }));
 }
