@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 // Notifications when the human is needed: exactly what the board shows as "needs you"
 // (attention.mjs): a question or review for them, a plan question, a finished plan, a
 // plan without a coordinator, a coordinator waiting for them, an agent waiting for input.
@@ -118,7 +119,7 @@ const FORGET_MS = 120_000;
 // for days) keeps the code it started with. Two versions that disagree on what needs the
 // human (a paused plan, an agent's liveness) make an item come and go, and it is notified
 // again and again. So the newest code that ticked wins: an older process sits out.
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(import.meta.url));
 export const CODE_REV = (() => {
   let rev = 0;
   for (const dir of [here, path.join(here, '..', '..', '..', 'src')])

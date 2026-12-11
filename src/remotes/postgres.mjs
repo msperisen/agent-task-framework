@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 // A shared plan's remote in PostgreSQL (docs/team-plans.md, Storage; the schema:
 // src/remotes/postgres.sql). Used by the sync process (src/syncd.mjs) and `atf plan sync`.
 //
@@ -13,7 +14,7 @@ import { userConfigDir } from '../config.mjs';
 import { readConfigFile } from '../toml.mjs';
 import { connect } from '../pg/client.mjs';
 
-const SCHEMA = path.join(path.dirname(new URL(import.meta.url).pathname), 'postgres.sql');
+const SCHEMA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'postgres.sql');
 export const schemaSql = () => fs.readFileSync(SCHEMA, 'utf8');
 
 /** [team] in your config. */

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 // ATF file store: locate the .atf root, append events under a lock, read + fold.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -437,7 +438,7 @@ export const projectName = (root) => path.basename(path.dirname(root));
 // directories agents discover automatically: ~/.agents/skills (Agent Skills standard;
 // pi and others) and ~/.claude/skills (Claude Code) when ~/.claude exists. A symlink
 // keeps it current with the checkout.
-export const SKILL_SRC = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'skill', 'atf');
+export const SKILL_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skill', 'atf');
 
 export function skillTargets() {
   const home = os.homedir();

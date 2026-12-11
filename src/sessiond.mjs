@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { fileURLToPath } from 'node:url';
 // ATF's session daemon (docs/webui-design.md §4.1): holds the agents' terminals, so they
 // outlive the browser and the terminal that started them. One per ATF instance (a config
 // folder: yours, or a test setup's own XDG_CONFIG_HOME), a Unix socket only its owner can
@@ -59,7 +60,7 @@ export function socketPath() {
  * daemon keeps the one it started with; atf-web replaces a daemon whose code differs.
  */
 export function codeSig() {
-  const src = path.dirname(new URL(import.meta.url).pathname);
+  const src = path.dirname(fileURLToPath(import.meta.url));
   const h = crypto.createHash('sha1').update(src);
   for (const d of [src, path.join(src, 'remotes')])
     for (const f of (fs.existsSync(d) ? fs.readdirSync(d) : []).sort()) {
@@ -361,7 +362,7 @@ export function serve(file = socketPath()) {
   return server;
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   process.on('SIGHUP', () => {}); // survive the terminal that started us
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0)); // the lock goes with it
   if (!serve()) process.exit(0);
