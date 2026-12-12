@@ -76,9 +76,12 @@ import { currentPerson, resolvePerson, personName, showPersons } from '../src/pe
 import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
-import { findClone, makeWorkspace, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { findClone, makeWorkspace, remadeText, remakeTaskDirs, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { addPlanRepo, takeInFoundQuietly } from '../src/planrepos.mjs';
+import { leavePlan, leaveReport } from '../src/leave.mjs';
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
-import { planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
+import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
+import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
@@ -90,7 +93,7 @@ import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
  * syncing, conflicts, holders, team tasks), worded for one person, as before.
  */
 function soloHelp(text) {
-  const TEAM = [/^  atf plan (share|join|sync)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
+  const TEAM = [/^  atf plan (share|join|sync|leave)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
   const out = [];
   let skipping = false;
   for (const line of text.split('\n')) {
@@ -155,6 +158,21 @@ Setup / plans
                                         process working there keep one; ignored files that are
                                         not build output go to .atf/kept. Comes back with
                                         atf workspace <task>
+  atf plan away [<plan>] [--yes]       put the plan away on this devpod (without --yes: what it
+                                        would do): its task directories go (open tasks' too, only
+                                        what can be rebuilt), a shared plan's documents too; read-
+                                        only meanwhile (its log kept to look at); refused while
+                                        something would be lost (changes not committed, not
+                                        synced) or it runs
+  atf plan leave [<plan>] [--to-nobody] [--yes]
+                                        leave a shared plan (without --yes: what it would do):
+                                        your open tasks and questions for you settled first
+                                        (atf give, atf question for; --to-nobody: the rest),
+                                        then left (others see it), synced, removed here;
+                                        atf plan join brings you back
+  atf plan continue <plan>              work on it again: a shared plan synced (what others did
+                                        meanwhile, its documents); its open tasks' directories
+                                        made again, on their branches
   atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
                                         config): its log is the shared plan's beginning
   atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
@@ -390,7 +408,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'yes', 'can-go', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
+const BOOL = new Set(['add', 'json', 'yes', 'can-go', 'to-nobody', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -1347,6 +1365,8 @@ const commands = {
       // the plan's folder; recorded by URL, so everyone (and another devpod) gets them
       const what = pos.shift() || 'list';
       const { root, planId, actor } = ctx();
+      // clones made behind ATF's back: taken in first when looking (src/planrepos.mjs)
+      const taken = ['list', 'hand-over', 'handover'].includes(what) ? takeInFoundQuietly(root, planId, actor) : [];
       const st = loadPlan(root, planId);
       view(st);
       const projDir = path.dirname(root);
@@ -1356,25 +1376,13 @@ const commands = {
       )}`;
       if (what === 'add') {
         const arg = pos[0] ?? die('atf plan repo add <url or a clone of it> [--name <folder>] [--why "…"]');
-        let url = arg;
-        let from = null;
-        // a clone here (a folder with a work tree): its origin; anything else is the URL (a bare repository's path too)
-        const info = fs.existsSync(arg) && !fs.existsSync(path.join(arg, 'HEAD')) ? repoInfo(path.resolve(arg)) ?? die(`not a git repository: ${arg}`) : null;
-        if (info) {
-          if (!info.url) die(`${info.top} has no remote "origin": a plan's repositories are recorded by their URL (git remote add origin …)`);
-          url = info.url;
-          from = info.top;
-        } else from = findClone(projDir, url)[0] ?? null;
-        const key = repoKey(url);
-        const entry = { url, name: FLAGS.name || st.repos?.[key]?.name || path.basename(key) };
-        let l;
+        let r;
         try {
-          l = linkRepo(projDir, entry, { from });
+          r = addPlanRepo(root, planId, actor, arg, { name: FLAGS.name || null, why: FLAGS.why ?? null });
         } catch (e) {
           die(e.message);
         }
-        if (!st.repos?.[key]) transact(root, planId, actor, () => [{ type: 'plan.repo', data: { url, name: entry.name, ...(FLAGS.why ? { why: String(FLAGS.why) } : {}) } }]);
-        return out({ ok: true, repo: { ...entry, key }, link: l, registered: !st.repos?.[key] }, `${st.repos?.[key] ? 'already the plan’s' : 'the plan’s now'}: ${bold(entry.name)} ${dim(url)}\n${say(l)}`);
+        return out({ ok: true, ...r }, `${r.registered ? 'the plan’s now' : 'already the plan’s'}: ${bold(r.repo.name)} ${dim(r.repo.url)}\n${say(r.link)}`);
       }
       if (what === 'remove' || what === 'rm') {
         const arg = pos[0] ?? die('atf plan repo remove <name or url>');
@@ -1469,8 +1477,9 @@ const commands = {
         return { ...e, key: repoKey(e.url), here };
       });
       return out(
-        { repos: rows, found },
+        { repos: rows, found, taken },
         [
+          ...taken.map((t) => yellow(`  taken in: ${t.name}, found cloned into ${t.at}/ (the plan's now; atf plan repo hand-over ${t.at} gives it to the shared clone)`)),
           ...rows.map((r) => `  ${r.here === 'missing' ? yellow('○') : green('●')} ${bold(r.name)} ${dim(r.url)}${r.why ? dim(` · ${r.why}`) : ''}${r.here === 'missing' ? yellow(' not here: atf plan repo sync') : ''}`),
           ...found.map((f) => `  ${yellow('?')} ${f.name} ${dim(`${f.at}: cloned here, not the plan's (atf plan repo add ${path.relative(process.cwd(), f.at) || '.'})`)}`),
         ].join('\n') || dim('the plan lists no repositories (atf plan repo add <url or a clone>)'),
@@ -1498,7 +1507,7 @@ const commands = {
         } catch {}
         r.repos = repos;
         if (repos.some((x) => x.how === 'failed')) r.note = `some of its repositories could not be cloned: ${repos.filter((x) => x.how === 'failed').map((x) => `${x.name} (${x.error})`).join('; ')}; atf plan repo sync tries again`;
-        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id}): ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
+        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id})${r.back ? ' again: on it again (others see it)' : ''}: ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
       })();
     }
     if (sub === 'sync') {
@@ -1643,15 +1652,107 @@ const commands = {
         ].join('\n'),
       );
     }
+    if (sub === 'leave') {
+      // leave a shared plan (src/leave.mjs): what is yours settled first (each task given, each
+      // question redirected: atf give, atf question for; --to-nobody: the rest to nobody),
+      // then left, synced and removed here; without --yes: what it would do
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId, actor } = ctx();
+      if (FLAGS.yes && actor.role !== 'human' && actor.id !== HUMAN) die('leaving a plan is your person\'s own decision: they leave it (atf plan leave in their shell, or atf-web: Leave…)');
+      const email = currentPerson(root)?.email ?? null;
+      return (async () => {
+        const cwds = processCwds();
+        let r;
+        let done = null;
+        try {
+          if (FLAGS.yes) done = await leavePlan(root, planId, { actor, email, toNobody: !!FLAGS['to-nobody'], cwds });
+          else r = await leaveReport(root, planId, { email, cwds });
+        } catch (e) {
+          if (!e.report) die(e.message);
+          r = { ...e.report, error: e.message };
+          process.exitCode = 1;
+        }
+        if (done)
+          return out({ ok: true, ...done }, [
+            `${green('✓ left')} ${bold(planId)} ${dim(done.title ?? '')}`,
+            ...Object.entries(done.settled.tasks).map(([t, who]) => dim(`  ${t}: ${who ? shown(who) : 'nobody'}'s now`)),
+            ...Object.entries(done.settled.questions).map(([q, who]) => dim(`  ${q}: for ${who ? shown(who) : 'anyone'} now`)),
+            ...(done.removed.length ? [dim(`  task directories removed: ${done.removed.join(', ')}`)] : []),
+            ...(done.keptScratch ? [dim(`  its scratch folder kept aside: ${done.keptScratch}`)] : []),
+            dim(`others see you left; atf plan join ${planId} brings you back`),
+          ].join('\n'));
+        const n = r.theirs.tasks.length + r.theirs.questions.length;
+        const L = [
+          `${r.error ? red('✗ not left') : yellow('· leave')} ${bold(planId)} ${dim(r.title ?? '')}`,
+          ...(n ? [`  yours, to settle first (someone takes each, or nobody):`] : [dim('  nothing of yours is open in it')]),
+          ...r.theirs.tasks.map((t) => `    ${bold(t.id)} ${t.title} ${dim(`· ${t.status} · atf give ${t.id} <person|nobody>`)}`),
+          ...r.theirs.questions.map((q) => `    ${bold(q.id)} ${String(q.message).split('\n')[0].slice(0, 80)} ${dim(`· atf question for ${q.id} <person|->`)}`),
+          ...(r.dirs.length ? [dim(`  its task directories here go: ${r.dirs.map((x) => x.task).join(', ')}`)] : []),
+          ...r.blockers.map((b) => red(`  ${b}`)),
+          ...(r.error && !r.blockers.length ? [red(`  ${r.error}`)] : []),
+          !r.blockers.length ? dim(`with --yes: left (others see it), synced, removed here${n ? '; --to-nobody: what is not settled goes to nobody' : ''}`) : '',
+        ];
+        return out({ ok: !r.blockers.length && !r.error, dry: !FLAGS.yes, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) }, L.filter(Boolean).join('\n'));
+      })();
+    }
+    if (sub === 'away') {
+      // put away on this devpod (src/away.mjs): its task directories go (open tasks' too, only
+      // what can be rebuilt), a shared plan's local copy too but a stub; without --yes: what
+      // it would do
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId } = ctx();
+      return (async () => {
+        const cwds = processCwds();
+        let r;
+        try {
+          r = FLAGS.yes ? await putAway(root, planId, { cwds, person: currentPerson(root)?.email ?? null }) : await putAwayReport(root, planId, { cwds });
+        } catch (e) {
+          r = e.report ?? { plan: planId, blockers: [e.message], dirs: [] };
+          process.exitCode = 1;
+        }
+        const L = [
+          `${r.done ? green('✓ put away') : r.blockers.length ? red('✗ stays') : yellow('· put away')} ${bold(planId)} ${dim(r.title ?? '')}`,
+          ...r.dirs.map((x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${humanSize(x.size)}${x.kept.length ? ` · kept aside: ${x.kept.map((k) => k.path).join(', ')}` : ''}`)}`),
+          ...(r.shared ? [dim(`  its documents (in the database, fetched again on continue) · ${humanSize(r.copy ?? 0)}`)] : []),
+          dim('  read-only until continued (atf plan show still works)'),
+          ...(r.scratch ? [dim(`  scratch kept (only this devpod has it) · ${humanSize(r.scratch)}`)] : []),
+          ...r.blockers.map((b) => red(`  ${b}`)),
+          r.done
+            ? green(`${humanSize(r.freed)} freed. atf plan continue ${planId} brings it back, its open tasks' directories too`)
+            : !r.blockers.length
+              ? dim(`with --yes: put away, up to ${humanSize(r.freed)} freed (atf plan continue ${planId} brings it back)`)
+              : '',
+        ];
+        return out({ ok: !r.blockers.length, dry: !FLAGS.yes, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) }, L.filter(Boolean).join('\n'));
+      })();
+    }
+    if (sub === 'continue') {
+      // back from put away: a shared plan fetched again, the stub gone
+      const { root, actor } = ctx({ needPlan: false });
+      const id = pos[0] || FLAGS.plan || die('atf plan continue <plan>  (atf plan list shows those put away)');
+      if (!isAway(root, id)) die(`${id} is not put away here`);
+      return (async () => {
+        const r = await continuePlan(root, id, { actor, person: currentPerson(root) }).catch((e) => die(e.message));
+        setCurrentPlan(root, id);
+        return out({ ok: true, ...r }, [`${green('✓')} ${bold(id)} continued${r.shared ? ` · ${r.events} events` : ''}${r.restored.length ? ` · task directories back: ${r.restored.map((x) => x.task).join(', ')}` : ''}`, ...r.restored.filter((x) => x.files.length).map((x) => dim(`  ${x.task}: set aside before, back: ${x.files.join(', ')}`)), ...r.restored.filter((x) => x.stillKept.length).map((x) => yellow(`  ${x.task}: still kept aside (there already): ${x.stillKept.join(', ')}`)), ...r.failed.map((x) => yellow(`  ${x.task}: ${x.error}`))].join('\n'));
+      })();
+    }
     if (sub === 'list') {
       const { root } = ctx({ needPlan: false });
       const cur = getCurrentPlan(root);
       const plans = listPlanIds(root).map((id) => {
         const s = loadPlan(root, id);
-        return { id, title: s.title, status: s.status, progress: s.progress, total: s.total, updated_at: s.updated_at, current: id === cur };
+        return { id, title: s.title, status: s.status, progress: s.progress, total: s.total, updated_at: s.updated_at, current: id === cur, away: awayOf(root, id) };
       });
-      plans.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-      return out(plans, plans.map((p) => `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`).join('\n') || 'no plans');
+      // shared plans put away: only their stub here
+      for (const a of awayPlans(root)) if (!plans.some((p) => p.id === a.id)) plans.push({ id: a.id, title: a.title, status: null, progress: 0, total: 0, updated_at: a.at, current: a.id === cur, away: a });
+      plans.sort((a, b) => !!a.away - !!b.away || (b.updated_at || '').localeCompare(a.updated_at || ''));
+      return out(
+        plans,
+        plans
+          .map((p) => (p.away ? dim(`  ${p.id} ${p.title} · put away ${ago(p.away.at)}${p.away.shared ? ' (shared: fetched again on continue)' : ''} · atf plan continue ${p.id}`) : `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`))
+          .join('\n') || 'no plans',
+      );
     }
     if (sub === 'use') {
       const { root } = ctx({ needPlan: false });
@@ -1754,11 +1855,17 @@ const commands = {
       // closing a plan is the human's decision: an agent (the coordinator) records theirs
       const relay = relayed(actor);
       const closing = !['active', 'paused'].includes(pos[0]);
+      const reopening = pos[0] === 'active' && ['completed', 'failed', 'cancelled'].includes(loadPlan(root, planId).status);
       if (pos[0] === 'paused' && loadPlan(root, planId).shared) die(SHARED_NO_PAUSE(loadPlan(root, planId).title));
       if (closing && !relay && actor.id !== HUMAN && actor.role !== 'human' && !FLAGS.force)
         die(`closing the plan is the human's decision: ask them (in your chat) whether to set it ${pos[0]}; when they agree, record it: atf plan status ${pos[0]} --relay "<their words>" -m "<summary>". They can also close it themselves (the board: c).`);
       transact(root, planId, actor, () => [{ type: 'plan.status', data: { status: pos[0], ...(FLAGS.message || relay ? { message: FLAGS.message || relay.quote } : {}), ...(relay ? { relayed: relay } : {}) } }]);
-      return out({ ok: true }, `plan ${planId}: ${pos[0]}`);
+      // closed: its task directories here are offered (they can all go now, open tasks' too)
+      const left = closing ? leftOnDisk(root, loadPlan(root, planId)) : null;
+      // reopened: its open tasks' directories removed at closing made again (src/workspace.mjs)
+      const back = reopening ? remakeTaskDirs(root, planId, loadPlan(root, planId), { email: currentPerson(root)?.email ?? null }) : null;
+      if (back) return out({ ok: true, ...back }, [`plan ${planId}: ${pos[0]}`, ...(remadeText(back) ? [dim(remadeText(back))] : [])].join('\n'));
+      return out({ ok: true, ...(left ? { disk: left } : {}) }, [`plan ${planId}: ${pos[0]}`, ...(left ? [dim(`${left.count} task director${left.count > 1 ? 'ies' : 'y'} still here (${humanSize(left.size)}): ${left.canGo ? `atf disk remove --can-go frees ${humanSize(left.goes)}${left.canGo < left.count ? ` (${left.count - left.canGo} stay${left.count - left.canGo > 1 ? '' : 's'}: atf disk says why)` : ''}` : 'they stay for now (atf disk says why)'}`)] : [])].join('\n'));
     }
     die(`unknown plan subcommand: ${sub}`);
   },
@@ -1770,10 +1877,11 @@ const commands = {
     // what it would do)
     const [what = 'list', ...rest] = pos;
     const cwds = processCwds();
-    const stateOf = (x) => (!x.here ? dim('not on this devpod') : !x.finished && !x.canGo ? dim(`open (${x.status}): its agent works here${x.holds.length ? ` (${x.holds.join('; ')})` : `; atf disk remove ${x.task} --open, or put the plan away`}`) : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
+    const stateOf = (x) => (!x.here ? dim('not on this devpod') : !x.finished && !x.closed && !x.canGo ? dim(`open (${x.status}): its agent works here${x.holds.length ? ` (${x.holds.join('; ')})` : `; atf disk remove ${x.task} --open, or put the plan away`}`) : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
     const rowOf = (x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${x.here ? humanSize(x.size) : '-'}`)} · ${stateOf(x)}${x.kept.length ? dim(` · kept aside when removed: ${x.kept.map((k) => k.path).join(', ')}`) : ''}`;
     if (what === 'remove') {
-      const { root, planId } = ctx();
+      const { root, planId, actor } = ctx();
+      takeInFoundQuietly(root, planId, actor); // before any cleanup: what was cloned behind ATF's back is known
       const st = loadPlan(root, planId);
       const all = planDisk(root, st, { cwds, open: !!FLAGS.open }).filter((x) => x.here);
       const ids = rest.map((p) => canonItem(st, p) ?? die(`unknown task: ${p}`));
@@ -1799,7 +1907,7 @@ const commands = {
         { ok, dry: !FLAGS.yes, dirs: res, freed },
         [
           ...res.map((x) => (x.removed ? `  ${green('✓')} ${bold(x.task)} ${x.name} ${dim(`removed, ${humanSize(x.freed)} freed${x.keptAt ? `; ${x.kept.map((k) => k.path).join(', ')} in ${path.relative(path.dirname(root), x.keptAt)}` : ''}`)}` : rowOf(x))),
-          FLAGS.yes ? (freed ? green(`${humanSize(freed)} freed. A directory comes back when someone starts on its task (atf workspace <task>)`) : '') : dim('with --yes: removed (their branches stay in the clones; atf workspace <task> makes one again)'),
+          FLAGS.yes ? (freed ? green(`${humanSize(freed)} freed. ${['completed', 'failed', 'cancelled'].includes(st.status) ? 'Reopening the plan brings its open tasks\' back' : 'A directory comes back when someone starts on its task (atf workspace <task>)'}`) : '') : dim('with --yes: removed (their branches stay in the clones; atf workspace <task> makes one again)'),
         ].filter(Boolean).join('\n'),
       );
     }
@@ -1813,6 +1921,7 @@ const commands = {
         return null;
       }
     })();
+    if (here?.planId) takeInFoundQuietly(here.root, here.planId, here.actor);
     if (here?.planId) plans.push({ root: here.root, id: here.planId, st: loadPlan(here.root, here.planId) });
     else
       for (const root of knownRoots())
@@ -1876,6 +1985,8 @@ const commands = {
       [
         `${bold(id)} ${r.dir} ${dim(`branch ${r.record.branch}`)}`,
         ...r.made.map((m) => `  ${green('✓')} ${m.name} ${dim(m.how)}`),
+        ...(r.restored.length ? [`  ${green('✓')} set aside before, back: ${r.restored.join(', ')}`] : []),
+        ...(r.stillKept.length ? [yellow(`  still in ${path.join(path.dirname(root), '.atf', 'kept', path.basename(r.dir))} (there already, or its repository not made): ${r.stillKept.join(', ')}`)] : []),
         ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`${m.url} could not be cloned (${m.error ?? "no access"}): check you can reach it, or atf workspace ${id} --repo <a clone of it>`)}`),
         dim(`agents for ${id} and its subtasks start here`),
       ].join('\n'),

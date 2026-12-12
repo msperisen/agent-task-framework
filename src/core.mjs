@@ -190,6 +190,7 @@ function emptyPlan() {
     tasks: {},
     order: [],
     actors: {},
+    left: {}, // people who left the shared plan (src/leave.mjs): {email: {ts, seq}}; joining again removes them
     repos: {}, // the repositories the plan uses, by URL (plan.repo; src/repos.mjs): {key: {url, name, why, by, person, ts}}
     names: {}, // the name each person chose, the latest they wrote (actor.name; src/person.mjs)
     reviews: [], // submitted batch reviews: [{seq, ts, actor, summary, items}]
@@ -300,7 +301,16 @@ function foldInto(plan, events) {
           if (!d.url) break;
           const key = repoKey(d.url);
           if (d.removed) delete plan.repos[key];
-          else plan.repos[key] = { url: d.url, name: d.name ?? key.split('/').pop(), why: d.why ?? null, by: ev.actor?.id ?? null, ...personOf(ev), ts: ev.ts };
+          // found: a clone made behind ATF's back, taken in (src/planrepos.mjs), at: where
+          else plan.repos[key] = { url: d.url, name: d.name ?? key.split('/').pop(), why: d.why ?? null, by: ev.actor?.id ?? null, ...personOf(ev), ts: ev.ts, ...(d.found ? { found: true, at: d.at ?? null } : {}) };
+          break;
+        }
+        case 'plan.left': {
+          // a person left the shared plan (src/leave.mjs); back: joined again
+          const who = typeof d.person === 'string' ? d.person.toLowerCase() : null;
+          if (!who) break;
+          if (d.back) delete plan.left[who];
+          else plan.left[who] = { ts: ev.ts, seq: ev.seq };
           break;
         }
         case 'plan.shared':

@@ -74,7 +74,8 @@ export function checkTaskDir(dir, { cwds = processCwds() } = {}) {
   if (!r.here) return r;
   const rd = real(dir);
   r.busy = cwds.filter((p) => real(p.cwd) === rd || real(p.cwd).startsWith(rd + path.sep)).map(({ pid, cmd }) => ({ pid, cmd }));
-  if (r.busy.length) r.holds.push(`in use: ${r.busy.map((b) => `${b.cmd} (${b.pid})`).join(', ')}`);
+  // a shell in a terminal, an agent, an editor: its working directory is in there
+  if (r.busy.length) r.holds.push(`in use: ${r.busy.map((b) => `${b.cmd} (pid ${b.pid})`).join(', ')} ${r.busy.length > 1 ? 'are' : 'is'} working in this folder (a terminal that cd'd there: cd out of it or close it; an agent: stop it)`);
   r.size = sizeOf(dir);
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const at = path.join(dir, e.name);
@@ -139,19 +140,34 @@ export function removeTaskDir(dir, { projDir = path.dirname(dir), cwds = process
  * later, a person back after lunch); `open: true` lets an open one go too (asked for by name).
  * Freeing a whole plan, open tasks included, is putting it away.
  */
+const TERMINAL_PLAN = new Set(['completed', 'failed', 'cancelled']);
+
 export function planDisk(root, plan, { cwds = processCwds(), open = false } = {}) {
+  const closed = TERMINAL_PLAN.has(plan.status);
   const out = [];
   for (const id of plan.order ?? Object.keys(plan.tasks)) {
     const t = plan.tasks[id];
     if (!t?.workspace) continue;
     const dir = workspaceDir(root, t.workspace);
-    const x = { task: id, title: t.title, status: t.status, name: t.workspace.name, branch: t.workspace.branch, finished: TERMINAL.has(t.status), ...checkTaskDir(dir, { cwds }) };
-    // nothing would be lost (checkTaskDir), and the task is finished (or asked for)
-    x.canGo = x.canGo && (x.finished || open);
+    const x = { task: id, title: t.title, status: t.status, name: t.workspace.name, branch: t.workspace.branch, finished: TERMINAL.has(t.status), closed, ...checkTaskDir(dir, { cwds }) };
+    // nothing would be lost (checkTaskDir), and the task is finished (or asked for, or the
+    // plan closed: nobody works on it any more, an open task's work is on its branch)
+    x.canGo = x.canGo && (x.finished || open || closed);
     out.push(x);
   }
   const rank = (x) => (!x.here ? 3 : TERMINAL.has(x.status) && x.repos.every((r) => r.state === 'merged') ? 0 : TERMINAL.has(x.status) ? 1 : 2);
   return out.sort((a, b) => rank(a) - rank(b) || b.size - a.size);
+}
+
+/**
+ * What a plan just closed leaves on this devpod: {count, size, canGo, goes} of its task
+ * directories here, or null when none (the offer after closing: atf plan status, atf-web).
+ */
+export function leftOnDisk(root, plan) {
+  const here = planDisk(root, plan).filter((x) => x.here);
+  if (!here.length) return null;
+  const goes = here.filter((x) => x.canGo);
+  return { count: here.length, size: here.reduce((n, x) => n + x.size, 0), canGo: goes.length, goes: goes.reduce((n, x) => n + x.size, 0) };
 }
 
 /** The shared clones: [{key, url, bare, read, size, worktrees: [paths], fetched: ms|null}]. */
@@ -165,4 +181,16 @@ export function sharedDisk() {
     const fh = fs.statSync(path.join(s.bare, 'FETCH_HEAD'), { throwIfNoEntry: false });
     return { ...s, size: sizeOf([s.bare, s.read].filter(Boolean)), worktrees, fetched: fh ? fh.mtimeMs : null };
   });
+}
+
+/** Bytes of a folder (its entries but the ones in `skip`, by name); 0 when it is not there. */
+export function sizeOfPlanCopy(dir, skip = new Set()) {
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  const paths = names.filter((n) => !skip.has(n)).map((n) => path.join(dir, n));
+  return paths.length ? sizeOf(paths) : 0;
 }

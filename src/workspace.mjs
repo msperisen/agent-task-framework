@@ -168,7 +168,38 @@ export function makeWorkspace({ root, planId, task, recorded = null, repos = [],
     made.push({ name: r.name, at, how: `a new branch from ${from ?? tryGit(source, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? 'HEAD'}` });
   }
   const record = { name, branch, repos: [...want.values()].map(({ name: n, url }) => ({ name: n, url })) };
-  return { dir, made, missing, record };
+  const restored = restoreKept(dir, projDir, missing.map((m) => m.name));
+  return { dir, made, missing, record, restored: restored.back, stillKept: restored.left };
+}
+
+/**
+ * Files set aside when task directory `dir` was removed (src/disk.mjs: ignored, not build
+ * output: a .env, editor settings, an agent's notes; in <projDir>/.atf/kept/<dir name>)
+ * moved back now it is made again. File by file, never over one that is there (left kept,
+ * reported); not into a repository not made (`skip`: its checkout's place stays free).
+ * {back: [path], left: [path]} relative to `dir`; the kept folder goes once empty.
+ */
+export function restoreKept(dir, projDir, skip = []) {
+  const from = path.join(projDir, '.atf', 'kept', path.basename(dir));
+  const r = { back: [], left: [] };
+  if (!fs.existsSync(from)) return r;
+  const walk = (rel) => {
+    const at = path.join(from, rel);
+    const st = fs.lstatSync(at);
+    if (st.isDirectory()) {
+      for (const n of fs.readdirSync(at)) walk(path.join(rel, n));
+      if (rel && !fs.readdirSync(at).length) fs.rmdirSync(at);
+      return;
+    }
+    const to = path.join(dir, rel);
+    if (skip.includes(rel.split(path.sep)[0]) || fs.existsSync(to)) return void r.left.push(rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.renameSync(at, to);
+    r.back.push(rel);
+  };
+  walk('');
+  if (!fs.readdirSync(from).length) fs.rmdirSync(from);
+  return r;
 }
 
 /**
@@ -188,7 +219,41 @@ export function ensureWorkspace(root, planId, plan, taskId) {
     const names = r.missing.map((m) => `${m.name} (${m.url})`).join(', ');
     throw new Error(`${ws.task}'s directory cannot be made on this devpod: ${names} could not be cloned (${r.missing[0].error ?? 'no access'}). Check you can reach it (or clone it into ${path.dirname(root)}), then start again (atf workspace ${ws.task} makes the directory)`);
   }
-  return { task: ws.task, dir, made: r.made.filter((m) => m.how !== 'there') };
+  return { task: ws.task, dir, made: r.made.filter((m) => m.how !== 'there'), restored: r.restored, stillKept: r.stillKept };
+}
+
+/**
+ * The task directories of a plan coming back to work (continued: src/away.mjs; reopened:
+ * src/actions.mjs, atf plan status active) made again here: the open tasks' recorded ones
+ * missing on this devpod, each on its branch, with what was set aside from it. `only`: those
+ * tasks (put away here); else, in a shared plan, the ones `email` made (or nobody's): a
+ * teammate's belongs on their devpod. {restored: [{task, dir, files, stillKept}], failed:
+ * [{task, error}]}: a failure is said, not fatal (atf workspace <task> makes it later).
+ */
+export function remakeTaskDirs(root, planId, plan, { only = null, email = null } = {}) {
+  const TERMINAL = new Set(['done', 'cancelled', 'failed']);
+  const restored = [];
+  const failed = [];
+  for (const id of only ?? plan.order) {
+    const t = plan.tasks[id];
+    if (!t?.workspace || TERMINAL.has(t.status) || fs.existsSync(workspaceDir(root, t.workspace))) continue;
+    if (!only && plan.shared && t.workspace.person && t.workspace.person !== email) continue;
+    try {
+      const w = ensureWorkspace(root, planId, plan, id);
+      if (w) restored.push({ task: id, dir: w.dir, files: w.restored ?? [], stillKept: w.stillKept ?? [] });
+    } catch (e) {
+      failed.push({ task: id, error: e.message });
+    }
+  }
+  return { restored, failed };
+}
+
+/** What remakeTaskDirs did, said in a line ('' when nothing): after "reopened" or "continued". */
+export function remadeText({ restored, failed }) {
+  const parts = [];
+  if (restored.length) parts.push(`task directories back: ${restored.map((x) => `${x.task}${x.files.length ? ` (with ${x.files.join(', ')})` : ''}`).join(', ')}`);
+  if (failed.length) parts.push(`not made: ${failed.map((x) => `${x.task} (${x.error})`).join('; ')}`);
+  return parts.join('; ');
 }
 
 /**
@@ -297,6 +362,7 @@ export function repositoriesOf(plan, root = null) {
     e.registered = true;
     e.why = r.why ?? null;
     e.link = r.name ?? null;
+    if (r.found) (e.found = true), (e.foundAt = r.at ?? null); // cloned behind ATF's back, taken in (src/planrepos.mjs)
   }
   const projDir = root ? path.dirname(root) : null;
   const here = projDir ? localRepos(projDir) : null;
@@ -310,7 +376,7 @@ export function repositoriesOf(plan, root = null) {
     return own ? path.relative(projDir, own) : null;
   };
   return [...repos.values()]
-    .map((e) => ({ ...e, at: atOf(e), tasks: e.tasks.map((x) => ({ ...x, dir: x.dir && projDir && fs.existsSync(path.join(projDir, x.dir)) ? x.dir : null })), here: !here ? null : e.url ? here.has(e.key) || !!sharedClone(e.url) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
+    .map((e) => ({ ...e, at: atOf(e), tasks: e.tasks.map((x) => ({ ...x, dir: x.dir && projDir && fs.existsSync(path.join(projDir, x.dir)) ? x.dir : null })), here: !here ? null : e.url ? here.has(e.key) || !!sharedClone(e.url) || !!(e.foundAt && fs.existsSync(path.join(projDir, e.foundAt))) : fs.existsSync(path.resolve(projDir, e.path ?? '.')) }))
     .sort((a, b) => b.changed - a.changed || b.tasks.length - a.tasks.length || a.name.localeCompare(b.name));
 }
 
