@@ -63,6 +63,7 @@ const S = {
   taskFold: store.get('taskFold', {}), // a task with parts folded or unfolded by you: {"<plan key>#T3": 'folded' | 'open'} (this browser)
   doneOpen: new Set(), // runs of finished tasks unfolded ("<plan key>#<first id>"), until a reload
   hidden: new Set(store.get('hiddenPlans', [])), // plans you hid from your lists (this browser; nobody else's)
+  muted: new Set(store.get('mutedPlans', [])), // shared plans you muted (this browser): off Needs you and notifications, but what is addressed to you by name
   hiddenOpen: store.get('hiddenOpen', false), // the "Hidden plans" list unfolded (kept)
   closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
   awayOpen: store.get('awayOpen', true), // the "Put away" list unfolded (kept)
@@ -321,6 +322,7 @@ function focusMenu(p = currentPlan(), anchor = null) {
     { key: 'w', label: 'In a new window, focused (a second screen)', run: () => planInTab(p, true) },
     ...(teamOn() && p.team && !p.team.shared && p.open ? [{ key: 's', label: 'Share with your team…', run: () => askShare(p) }] : []),
     ...(p.open ? [{ key: 'h', label: S.hidden.has(p.key) ? 'Show in my lists again' : 'Hide from my lists (yours only)', run: () => setHidden(p, !S.hidden.has(p.key)) }] : []),
+    ...(p.open && p.team?.shared ? [{ key: 'u', label: S.muted.has(p.key) ? 'Unmute' : 'Mute (yours only)', run: () => setMuted(p, !S.muted.has(p.key)) }] : []),
   ];
   const done = () => (closeMenu(), document.removeEventListener('keydown', onKey, true), removeEventListener('pointerdown', onAway, true));
   const onKey = (e) => {
@@ -393,6 +395,45 @@ const allFinished = (st) => {
 };
 /** Hidden by you (◎ menu, its header's hide, ⌘K): out of Plans, In flight, Your tasks; Needs you still shows it. */
 const hiddenPlan = (p) => S.hidden.has(p.key) && S.focus !== p.id;
+/**
+ * Muted (docs/team-plans.md, Leaving, putting away, disk): a shared plan off your Needs you
+ * and notifications, but what is addressed to you by name (a question or a permission for
+ * you, a review of yours, a conflict of yours). Nothing is removed; yours only (this browser).
+ */
+const muted = (p) => S.muted.has(p.key);
+/** A line icon (16×16, the current colour) from its paths: the header's bell, eye. */
+function lineIcon(...paths) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 16 16', width: '13', height: '13', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+  for (const d of paths) {
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+const BELL = ['M3.5 11.5h9l-1.25-1.75V7a3.25 3.25 0 0 0-6.5 0v2.75z', 'M6.75 13.25a1.4 1.4 0 0 0 2.5 0'];
+const SLASH = 'M2.5 2.5l11 11';
+const EYE = ['M1.5 8s2.4-4.25 6.5-4.25S14.5 8 14.5 8s-2.4 4.25-6.5 4.25S1.5 8 1.5 8z', 'M8 9.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z'];
+/** 🔔 on a shared plan's header: mute (shown on hover); muted: the bell crossed out, always, a click unmutes. */
+function muteButton(p) {
+  if (!p.team?.shared || !p.open) return '';
+  const on = muted(p);
+  return h('button', {
+    class: `icon muteb${on ? ' on' : ''}`,
+    title: on ? 'muted (yours only): off your Needs you and notifications, but what is addressed to you by name · click: unmute' : 'mute this plan (yours only): off your Needs you and notifications, but what is addressed to you by name',
+    onclick: (e) => (e.stopPropagation(), setMuted(p, !on)),
+  }, on ? lineIcon(...BELL, SLASH) : lineIcon(...BELL));
+}
+const byName = (it) => String(it.for ?? '').includes('@') || it.kind === 'your-review' || it.kind === 'conflict';
+const mutedOut = (p, it) => muted(p) && !byName(it);
+function setMuted(p, on) {
+  on ? S.muted.add(p.key) : S.muted.delete(p.key);
+  store.set('mutedPlans', [...S.muted]);
+  toast(on ? `${planTitle(p)} muted: off Needs you and notifications, but what is addressed to you by name (yours only; others see nothing)` : `${planTitle(p)} unmuted`);
+  render();
+}
 function setHidden(p, hide) {
   hide ? S.hidden.add(p.key) : S.hidden.delete(p.key);
   store.set('hiddenPlans', [...S.hidden]);
@@ -1024,6 +1065,7 @@ function actionsFor({ p, task, tab }) {
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
   } else if (p.away) out.push({ label: 'Continue', primary: true, run: () => continueAway(p), tip: 'work on it again: a shared plan synced (what others did meanwhile, its documents); its open tasks\' directories made again, on their branches' });
   else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
+  if (p.st?.shared && p.open) out.push({ label: muted(p) ? 'Unmute' : 'Mute', run: () => setMuted(p, !muted(p)), tip: muted(p) ? 'back on your Needs you and notifications' : 'yours only (this browser): off your Needs you and notifications, but what is addressed to you by name; nothing is removed, others see nothing' });
   if (p.st?.shared && !p.away) out.push({ label: 'Leave…', danger: true, run: () => askLeave(p), tip: 'no longer on this shared plan: what is yours goes to whom you say (or nobody), others see you left, it goes from this devpod. First what it would do; atf plan join brings you back' });
   if (!p.away) out.push({ label: 'Put away…', run: () => askAway(p), tip: 'free its disk on this devpod: its task directories (open tasks\' too), a shared plan\'s documents; read-only until you continue it; others see nothing. First what it would do' });
   return dedupe(out);
@@ -1121,9 +1163,10 @@ function askFrom(p, v) {
   const page = t ? openTask(p, t.id) : openPlan(p, 'plan');
   compose(page, t ? 'note' : 'plan-note', p, t?.id ?? null, `Ask the coordinator about ${t ? t.id : `“${planTitle(p)}”`}${about ? `: ${about}` : ''}`, { ...ASK, context: about ? `About ${about}:` : null });
 }
+// one action per key (a key's second one: dropped); those without a key all stay
 const dedupe = (list) => {
   const seen = new Set();
-  return list.filter((a) => !seen.has(a.key) && seen.add(a.key));
+  return list.filter((a) => !a.key || (!seen.has(a.key) && seen.add(a.key)));
 };
 
 // ---------------------------------------------------------------- terminals
@@ -1563,7 +1606,7 @@ function planHead(p, extra = []) {
     h('span', { class: 'pname' }, planTitle(p)),
     h('span', { class: 'proj', title: `project ${p.project.name}: ${shortPath(p.project.dir)}` }, p.project.name),
     sharedChip(p),
-    h('span', { class: 'right' }, coordChip(p), extra, focusButton(p)),
+    h('span', { class: 'right' }, coordChip(p), extra, muteButton(p), focusButton(p)),
   );
 }
 /** ⇄ on a shared plan's header: how many people are on it; who shared it, when, its sync, on hover. */
@@ -1913,7 +1956,7 @@ function composerFor(it, c) {
  * (the server's health), commands held for the human's approval (the live glance).
  */
 function orphansOf(p) {
-  if (paused(p)) return [];
+  if (paused(p) || muted(p)) return [];
   const out = Object.entries(p.health || {})
     .filter(([, v]) => v === 'orphan')
     .map(([tid]) => {
@@ -1932,7 +1975,7 @@ function orphansOf(p) {
  */
 const isInfo = (it) => it.kind === 'plan-reply';
 // a hidden plan: what asks something of you (questions, reviews, …), not that no coordinator runs
-const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it) && !(it.kind === 'no-coordinator' && hiddenPlan(p)));
+const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it) && !(it.kind === 'no-coordinator' && hiddenPlan(p)) && !mutedOut(p, it));
 /** What Needs you shows of a plan: all that needs you; focused on a task you coordinate, its own. */
 const needsShown = (p) => {
   const items = [...actOf(p), ...orphansOf(p)];
@@ -2410,7 +2453,7 @@ function renderPlans() {
     };
     const head = planHead(p, [`${fin}/${leaves.length}`]);
     head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'hide its tasks', onclick: fold }, folded ? '▸' : '▾'));
-    if (S.focus !== p.id) head.querySelector('.right')?.prepend(h('button', { class: 'icon hideb', title: 'hide this plan from your lists (yours only; under Hidden plans, at the end; what needs you from it still shows)', onclick: (e) => (e.stopPropagation(), setHidden(p, true)) }, 'hide'));
+    if (S.focus !== p.id) head.querySelector('.muteb, .focusb')?.before(h('button', { class: 'icon hideb', title: 'hide this plan from your lists (yours only; under Hidden plans, at the end; what needs you from it still shows)', onclick: (e) => (e.stopPropagation(), setHidden(p, true)) }, lineIcon(...EYE, SLASH)));
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, mineTree(p) ?? (st.order.length ? treeRows(p, st.order.map((id) => st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet')))));
   }
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
@@ -3229,7 +3272,7 @@ function notifyCheck() {
   let later = false;
   for (const p of openPlans())
     // (a coordinator's reply: said by the news, trackTurns, which knows whether you are there)
-    for (const it of [...p.attention.mine.filter((x) => !isInfo(x)), ...p.attention.todos]) {
+    for (const it of [...p.attention.mine.filter((x) => !isInfo(x)), ...p.attention.todos].filter((x) => !mutedOut(p, x))) {
       present.add(it.nkey);
       if (!firstSeen.has(it.nkey)) firstSeen.set(it.nkey, now);
       if (notified.has(it.nkey)) continue;

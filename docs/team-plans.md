@@ -378,7 +378,7 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue, closing offers the directories, found clones taken in)
+### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue, closing offers the directories, found clones taken in, leave, mute: all of it)
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
@@ -402,9 +402,8 @@ is said with a note or a question. A solo plan keeps Pause.
   on their devpod only (as Hide: in the browser's or the devpod's settings, not the log).
 - **Put away** frees the disk: the plan's task directories and its local folder go (the
   log and documents are in the database; its scratch folder is never shared, so it stays in
-  the stub). **Continue** pulls them back; task
-  directories come back when the person or an agent starts on a task (`atf workspace`, as
-  on another devpod). They stay on the plan: questions for them still reach them, their
+  the stub). **Continue** pulls them back, the open tasks' directories made again on their
+  branches. They stay on the plan: questions for them still reach them, their
   tasks stay theirs, the plan is listed under Put away.
 - **Left:** as Put away, and no longer on the plan. People are derived from the events
   today, so leaving is an event (`plan.left`, the person); before it, what is theirs is
@@ -571,7 +570,20 @@ not done. atf-web's Repositories: found ones marked, the plan's own clones with 
 and Hand over… (what it would do first: branches, stashes, tags, what is kept aside; then
 done), and Add a repository… (its URL or a clone of it, why on the next line; the same as
 `atf plan repo add`). Not taken in on sync (a scan per sync is too often for what it buys).
-Not yet: Leave, Mute.
+Leave (2026-12-12, src/leave.mjs): `atf plan leave [--to-nobody] [--yes]` and atf-web's
+Leave… on a shared plan. What is the person's (open tasks they hold, open questions for
+them by name or their own "human") is walked through: each given to someone on the plan or
+to nobody (atf-web: a choice per item; the command line: `atf give`, `atf question for`,
+`--to-nobody` for the rest); refused while something is not settled, or under putting
+away's checks. Then, in one write, the settling and `plan.left` (the person; others see
+"… left the plan" in the log), synced before anything goes; then its task directories and
+folder go (its scratch kept aside in .atf/kept/<plan>-scratch). Only the person leaves
+(never their coordinator). `atf plan join` again writes `plan.left` {back: true}.
+Mute (2026-12-12, atf-web): Mute on a shared plan's page, or its menu (F) (yours only,
+this browser, as Hide): off Needs you and notifications but what is addressed to the person by name (a
+question or a permission for their email, a review of theirs, a conflict of theirs); its
+header shows a bell crossed out, which unmutes when clicked (as does Unmute on its page);
+unmuted, the bell shows on hover beside hide (an eye crossed out), and mutes. Every step of this section is built.
 
 **Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
 `atf plan repo add` and finding clones made behind ATF's back (the largest saving: what
