@@ -44,7 +44,7 @@ you) stays the cockpit's: your workspace links to it.
 - **Yours:** `~/.config/atf/workspaces/<name>/` (or `$XDG_CONFIG_HOME/atf/workspaces/`).
   The folder can be a link to one elsewhere, e.g. a workspace you develop in a repository of
   its own: `ln -s ~/dev/my-workspace ~/.config/atf/workspaces/mine`.
-- **Built in:** `adapters/web/workspaces/<name>/` (Files, Shells, Kubernetes).
+- **Built in:** `adapters/web/workspaces/<name>/` (Files, Shells, Kubernetes, Plans).
 - `<name>`: lowercase letters, digits and `-`, up to 41 characters. It is the workspace's id:
   in the URL (`?ws=<name>`), its routes (`/api/ws/<name>/…`) and its files
   (`/ws/<name>/<file>`).
@@ -147,8 +147,12 @@ vi keys: with `[web] vi_mode` on, your textareas and text inputs get vi keys too
 
 | Call | Does |
 |---|---|
-| `atf.openPlan(key)`, `atf.openTask(key, id)` | the plan or task in the details |
-| `atf.openFile(key, path)`, `atf.openDiff(key, task, file)` | a file, or what a task changed, in the details |
+| `atf.openPlan(key, {replace}?)`, `atf.openTask(key, id, {replace}?)` | the plan or task in the details (`replace: true`: in place of what they show, not a step back to it: stepping through tasks with keys) |
+| `atf.inspector(el)` | the details **docked** in `el`, a column of yours (give it a size), while your workspace is shown: no sliding in, as wide as `el`; `null`: they slide in again (call it when your column has no room). Plans docks them beside its document |
+| `atf.details()` | what the details show: `{plan: key, task, kind}` or null; `atf.on('details', fn)`: `fn(that)` when it changes (mark the row shown) |
+| `atf.openFile(key, path, {find, replace})`, `atf.openDiff(key, task, file)` | a file, or what a task changed, in the details; `find: {terms, line, text}`: at a search's hit (scrolled to it once, its terms marked) |
+| `atf.openNeed(key, {question \| conflict \| taken})` | a plan question (`Q2`), conflict (`C1`) or task taken from you (`T4`) in the details as Needs you opens it, with its actions (Answer, Take it, Drop, Settled, Seen); the whole plan's too (another person's, nobody's). `false`: no such item open |
+| `atf.who(key, id, person, team)`, `atf.sharedChip(key, team)` | a person, agent or `human` named as the cockpit names them (a shared plan: `human` is the writer's person, `person` says whose; another's agent `lea/…`); a shared plan's ⇄ chip (who is on it, its sync on hover; null when private). `team`: the plan's people from `atf.team` on the server, for a plan the page does not hold (a closed one) |
 | `atf.act(key, task, action, message)` | the human's actions, as the cockpit's buttons (`approve`, `request_changes`, `answer`, `note`, …) |
 | `atf.askCoordinator(text, {plan}?)` | types `text` into the coordinator of the plan in view (see `atf.context`), or of `plan` (a key: one the user picked), and shows its terminal, so its answer is seen. `true` if sent |
 | `atf.goCoordinator(plan?)` | shows that coordinator (the frame's `g`), or `plan`'s; where none runs, its place, to start one |
@@ -313,6 +317,7 @@ export default function routes(atf) {
 | `atf.projects()` | the known projects: `[{root, dir, name}]` |
 | `atf.project(root)` | `{root, dir}` of a known project; **throws for any other**: use it to check a `root` from the page |
 | `atf.plans(root)` | the plans of a project, folded |
+| `atf.team(root, id)` | a plan's people, as the cockpit has them: `{me, names, persons, shared, …}` (`names`: email → name; `persons`: agent → its person's email; `shared`: null when private, else who shared it, when, its sync) |
 | `atf.settings(root?)` | its own settings' values, secrets resolved (`env:`, `file:`); with `root`, that project's for `scope: "project"` ones |
 | `atf.log(message)` | a line in atf-web's log |
 | `atf.name` | your workspace's name |

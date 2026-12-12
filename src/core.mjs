@@ -309,7 +309,7 @@ function foldInto(plan, events) {
           break;
         case 'plan.conflict':
           // shown to everyone involved until one of them settles it; ATF picks no winner
-          if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], beside: d.beside ?? null, what: d.what ?? null, ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
+          if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], beside: d.beside ?? null, what: d.what ?? null, seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
           break;
         case 'plan.conflict_resolved': {
           const c = plan.conflicts?.[d.id];
@@ -822,6 +822,18 @@ export function allFinished(plan) {
   return plan.status === 'active' && leaves.length > 0 && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review') && !plan.open_team_questions?.length;
 }
 
+/** What a conflict is, in a sentence: Needs you's, and the Plans workspace's Team section. */
+export function conflictSaid(c) {
+  const names = c.persons.map((p) => String(p).split('@')[0]).join(' and ');
+  return c.what === 'created-twice'
+    ? `${c.item} was added by ${names} at the same time (out of sync), with the same id: only the first is shown, the other is in atf validate. Add the missing one again, then Settled`
+    : c.beside
+      ? `${c.item} was saved by ${names} at the same time and could not be merged: one version is in it, the other beside it in ${c.beside}. Keep what is right (delete the other, or merge them), then Settled`
+      : c.persons.length > 1
+        ? `${c.item} was changed by ${names} at the same time (out of sync): check it is as it should be`
+        : `${c.item} was changed on two devpods${c.persons[0] ? ` of ${String(c.persons[0]).split('@')[0]}` : ''} at the same time (out of sync): check it is as it should be`;
+}
+
 export function driverInbox(plan) {
   // `for`: who acts on the item. Frontends show the human's items as "needs you", and the
   // coordinator's too when no coordinator is running (else they would wait unseen).
@@ -848,13 +860,7 @@ export function driverInbox(plan) {
   for (const c of Object.values(plan.conflicts ?? {}))
     if (c.status === 'open')
       for (const person of c.persons)
-        items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: c.what === 'created-twice'
-          ? `${c.item} was added by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync), with the same id: only the first is shown, the other is in atf validate. Add the missing one again, then Settled`
-          : c.beside
-          ? `${c.item} was saved by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time and could not be merged: one version is in it, the other beside it in ${c.beside}. Keep what is right (delete the other, or merge them), then Settled`
-          : c.persons.length > 1
-            ? `${c.item} was changed by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync): check it is as it should be`
-            : `${c.item} was changed on two devpods${c.persons[0] ? ` of ${String(c.persons[0]).split('@')[0]}` : ''} at the same time (out of sync): check it is as it should be` });
+        items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: conflictSaid(c) });
   for (const r of plan.replies ?? []) items.push({ kind: 'plan-reply', for: 'human', ...(r.person ? { person: r.person } : {}), task: null, ts: r.ts, actor: r.actor, message: r.message });
   return items.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
 }

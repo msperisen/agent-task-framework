@@ -877,6 +877,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       return { root: r, dir: path.dirname(r) };
     },
     plans: (root) => listPlanIds(known(root)).map((id) => plan(known(root), id)),
+    // a plan's people (docs/team-plans.md), as the cockpit has them: {me, names, persons, shared (its sync), …}
+    team: (root, id) => teamOf(known(root), id, plan(known(root), id)),
     log: (m) => log(m),
   };
   /**
