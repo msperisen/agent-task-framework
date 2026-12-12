@@ -111,6 +111,15 @@ Use the cockpit's theme variables, so your workspace follows the theme the user 
 `--line` (separators), `--accent`, `--blue` `--peach` `--yellow` `--err` (colours),
 `--ui` `--mono` (fonts), `--radius`.
 
+`atf.theme()` says which theme is in use: `{id, dark}` (e.g. `{id: 'latte', dark: false}`).
+What draws its own colours (an editor, a canvas, an app in an iframe) reads the variables
+with `getComputedStyle(document.documentElement).getPropertyValue('--base')`, and again on
+`atf.on('theme', fn)`. The variables of every theme: `--base` … `--crust`, `--surface0-2`,
+`--overlay0-2`, `--subtext0-1`, `--text`, and the accents `--red` `--green` `--yellow`
+`--blue` `--peach` `--mauve` `--teal` `--sky` `--sapphire` `--lavender` `--pink` `--maroon`
+`--flamingo` `--rosewater` (Catppuccin's roles; every theme in `public/themes` names its
+colours so).
+
 The cockpit's classes work too: `btn` (a button), `meta` (dim small text), `meta err`,
 `mono`. Your own stylesheet: put it in your folder and add it once, with a prefix of your
 own for its classes (Files uses `fx-`):
@@ -139,6 +148,7 @@ if (!document.getElementById('ws-mine-css'))
 | `atf.pressing()` | whether a mouse button is held: a redraw now would replace the element under the pointer and lose the click. A redraw of your own (polling, a timer) waits: `if (atf.pressing()) return atf.afterPress(draw);` (`change` already waits) |
 | `atf.afterPress(fn)` | `fn()` once the mouse button is released, after the click (once per `fn`) |
 | `atf.settings(root?)` | its own settings' values (a promise); with a project's `root`, that project's for `scope: "project"` ones. Secrets only as `true` / `false` (set or not) |
+| `atf.on('theme', fn)` | `fn({id, dark})` after the user picked another theme and its colours are on the page (an iframe of yours, a canvas, an editor with colours of its own: read the variables again) |
 | `atf.on('settings', fn)` | `fn()` when one of its settings was changed in the settings dialog |
 
 vi keys: with `[web] vi_mode` on, your textareas and text inputs get vi keys too (esc → normal mode; there ⏎ sends as ⌘/ctrl+⏎ in a textarea, ⏎ in an input). A field where that does not fit (a filter that esc closes) opts out with `data-vi="off"`.

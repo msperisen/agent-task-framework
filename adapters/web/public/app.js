@@ -144,11 +144,15 @@ function syncBrowserTheme() {
 }
 if (document.readyState === 'complete') syncBrowserTheme();
 else addEventListener('load', syncBrowserTheme);
+/** The theme in use, for workspaces (atf.theme()): its id and whether it is dark. */
+const themeInfo = () => ({ id: themeNow(), dark: document.documentElement.style.colorScheme !== 'light' });
+const wsThemeFns = []; // {ws, fn}: atf.on('theme', fn)
 function applyTheme(id) {
   const link = $('#theme');
   link.dataset.default = id;
   if (link.getAttribute('href') === `themes/${id}.css`) return;
-  link.onload = () => (terms.retheme(), render(), drawer.refresh(), peek.refresh(), syncBrowserTheme());
+  const tellWorkspaces = () => { for (const { ws: n, fn } of wsThemeFns) try { fn(themeInfo()); } catch (e) { console.warn(`atf: workspace ${n} failed on theme`, e); } };
+  link.onload = () => (terms.retheme(), render(), drawer.refresh(), peek.refresh(), syncBrowserTheme(), tellWorkspaces());
   link.href = `themes/${id}.css`;
 }
 /** The search's "Theme: …": the setting saved (Settings › Yours › Theme), and shown at once. */
@@ -692,7 +696,9 @@ const ws = createWorkspaces({
     pressing,
     afterPress,
     // 'change': the plans or agents changed; 'settings': one of its settings; 'shown': switched to it
-    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
+    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'theme' ? typeof fn === 'function' && wsThemeFns.push({ ws: name, fn }) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
+    // the theme in use: {id, dark}; its colours are the CSS variables on the page (### Styling)
+    theme: () => themeInfo(),
     // its own settings (workspace.json "settings"): a project's for `scope: project` ones; secrets only true / false (set or not)
     settings: (root) => api(`ws-settings?${q({ name, ...(root ? { root } : {}) })}`).then((r) => r.settings),
     // act: the cockpit's own ways
