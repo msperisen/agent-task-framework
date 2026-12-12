@@ -5290,6 +5290,64 @@ test('a clone made behind ATF\'s back is taken in (found); atf-web lists the pla
   fs.rmSync(remotes, { recursive: true, force: true });
 });
 
+test('leaving a shared plan: what is yours settled first (given, redirected, or to nobody), then left, synced, removed here; joining again undoes it', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  a.run(['add', 'Fees', '--for', 'greg@example.test']); // T1: Greg's
+  a.run(['add', 'Emails', '--for', 'greg@example.test']); // T2: Greg's
+  a.run(['question', 'ask', 'Which fee for students?', '--for', 'greg@example.test']); // Q1: for Greg
+  a.run(['plan', 'sync']);
+  const greg = path.join(b.dir, 'work', 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg], { cwd: b.dir, env: b.env });
+  const human = { ATF_ACTOR: 'human', ATF_ROLE: '' };
+  const G = (args, env = human) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: { ...b.env, ...env } }).toString());
+  const Gfail = (args, env = human) => {
+    try {
+      execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: { ...b.env, ...env }, stdio: 'pipe' });
+    } catch (e) {
+      return JSON.parse(e.stdout.toString() || '{}');
+    }
+    assert.fail('should have failed');
+  };
+  fs.mkdirSync(path.join(greg, '.atf', 'plans', plan, 'scratch'), { recursive: true });
+  fs.writeFileSync(path.join(greg, '.atf', 'plans', plan, 'scratch', 'notes.txt'), 'mine');
+  // what it would do: his tasks and the question for him, to settle first
+  const dry = G(['plan', 'leave']);
+  assert.deepEqual([dry.dry, dry.theirs.tasks.map((t) => t.id), dry.theirs.questions.map((q) => q.id), dry.blockers], [true, ['T1', 'T2'], ['Q1'], []]);
+  assert.match(execFileSync('node', [ATF, 'plan', 'leave'], { cwd: greg, env: { ...b.env, ...human } }).toString(), /atf give T1 <person\|nobody>[\s\S]*atf question for Q1/);
+  // refused while something is not settled; his coordinator does not leave for him
+  assert.match(Gfail(['plan', 'leave', '--yes']).error, /first say who takes T1, T2, Q1/);
+  assert.match(Gfail(['plan', 'leave', '--yes'], { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator' }).error ?? '', /your person's own decision/);
+  // T1 to Lea, the rest to nobody
+  G(['give', 'T1', 'lead@example.test']);
+  const left = G(['plan', 'leave', '--yes', '--to-nobody']);
+  assert.deepEqual([left.settled.tasks, left.settled.questions], [{ T2: null }, { Q1: null }]);
+  assert.ok(!fs.existsSync(path.join(greg, '.atf', 'plans', plan)), 'nothing of it here');
+  assert.equal(fs.readFileSync(path.join(left.keptScratch, 'notes.txt'), 'utf8'), 'mine', 'his scratch kept aside');
+  // Lea sees it
+  a.run(['plan', 'sync']);
+  const { loadPlan } = await import('../src/store.mjs');
+  let st = loadPlan(rootA, plan);
+  assert.deepEqual([st.tasks.T1.holder, st.tasks.T2.holder, st.fquestions.Q1.for, Object.keys(st.left)], ['lead@example.test', null, null, ['greg@example.test']]);
+  assert.ok((await import('../src/store.mjs')).readEvents(rootA, plan).some((e) => e.type === 'plan.left' && e.data.message === 'greg@example.test left the plan'));
+  // joining again undoes it
+  const j = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg, '--json'], { cwd: b.dir, env: b.env }).toString());
+  assert.equal(j.back, true);
+  G(['plan', 'sync']);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(loadPlan(rootA, plan).left, {});
+  // a plan of your own is closed, not left
+  a.run(['plan', 'new', 'Solo']);
+  assert.match(a.runFail(['plan', 'leave']).error, /not shared: a plan of your own is closed, not left/);
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
 test('putting a plan away: its task directories go, a shared plan\'s documents too; read-only meanwhile, its log kept to look at; continue syncs it; refused while something would be lost', async () => {
   const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
   const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));

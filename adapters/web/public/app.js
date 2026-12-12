@@ -67,6 +67,7 @@ const S = {
   closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
   awayOpen: store.get('awayOpen', true), // the "Put away" list unfolded (kept)
   away: new Map(), // plan key -> what putting it away would do (shown on its page until done or cancelled)
+  leave: new Map(), // plan key -> what leaving it would do, and who takes what is yours (its page, until done or cancelled)
   pane: store.get('pane', null), // the terminal shown: a session, `ph#<plan>` (no coordinator) or null
   compose: null, // the inline composer in Needs you: {nkey, action, p, task, label, button, optional}
   drafts: new Map(),
@@ -1023,6 +1024,7 @@ function actionsFor({ p, task, tab }) {
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
   } else if (p.away) out.push({ label: 'Continue', primary: true, run: () => continueAway(p), tip: 'work on it again: a shared plan synced (what others did meanwhile, its documents); its open tasks\' directories made again, on their branches' });
   else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
+  if (p.st?.shared && !p.away) out.push({ label: 'Leave…', danger: true, run: () => askLeave(p), tip: 'no longer on this shared plan: what is yours goes to whom you say (or nobody), others see you left, it goes from this devpod. First what it would do; atf plan join brings you back' });
   if (!p.away) out.push({ label: 'Put away…', run: () => askAway(p), tip: 'free its disk on this devpod: its task directories (open tasks\' too), a shared plan\'s documents; read-only until you continue it; others see nothing. First what it would do' });
   return dedupe(out);
 }
@@ -1049,6 +1051,47 @@ async function doAway(p) {
     toast(e.message, true);
     askAway(p);
   }
+}
+/** Leaving a shared plan (src/leave.mjs): what is yours and who takes it, on its page, then done. */
+async function askLeave(p) {
+  const old = S.leave.get(p.key);
+  S.leave.set(p.key, { loading: true });
+  openPlan(p);
+  refreshTab({ key: `plan#${p.key}` });
+  let r;
+  try {
+    r = await api(`leave?${q({ root: p.root, plan: p.id })}`);
+  } catch (e) {
+    r = { ok: false, message: e.message };
+  }
+  if (r.ok === false) S.leave.set(p.key, { error: r.message });
+  else {
+    // nobody, unless said otherwise (kept across Check again)
+    const settle = { tasks: Object.fromEntries(r.theirs.tasks.map((t) => [t.id, old?.settle?.tasks?.[t.id] ?? ''])), questions: Object.fromEntries(r.theirs.questions.map((x) => [x.id, old?.settle?.questions?.[x.id] ?? ''])) };
+    S.leave.set(p.key, { ...r, settle });
+  }
+  refreshTab({ key: `plan#${p.key}` });
+}
+async function doLeave(p) {
+  const st = S.leave.get(p.key);
+  if (!st || st.working) return;
+  st.working = true;
+  refreshTab({ key: `plan#${p.key}` });
+  let r;
+  try {
+    r = await api('leave', { root: p.root, plan: p.id, settle: st.settle });
+  } catch (e) {
+    r = { ok: false, message: e.message };
+  }
+  if (r.ok === false) {
+    toast(r.message, true);
+    st.working = false;
+    return askLeave(p);
+  }
+  S.leave.delete(p.key);
+  toast(`you left ${planTitle(p)}: others see it; it is gone from this devpod${r.keptScratch ? ` (its scratch folder kept aside: ${r.keptScratch})` : ''}. atf plan join ${p.id} brings you back`);
+  drawer.close();
+  await load();
 }
 async function continueAway(p) {
   try {
@@ -1529,9 +1572,10 @@ function sharedChip(p) {
   if (!sh) return '';
   const tm = p.team;
   const name = (e) => (e ? tm.names?.[e] ?? e : '?');
-  const people = Object.keys(tm.names ?? {});
+  const left = new Set(tm.left ?? []); // left the plan (src/leave.mjs): named, not counted
+  const people = Object.keys(tm.names ?? {}).filter((e) => !left.has(e));
   const sync = sh.error ? `sync failing: ${sh.error}` : sh.syncedAt ? `synced ${ago(sh.syncedAt)} ago` : 'not synced yet';
-  const tip = [`shared with your team · by ${sh.by === tm.me ? 'you' : name(sh.by)}${sh.at ? `, ${ago(sh.at)} ago` : ''}`, `people: ${people.map(name).join(', ') || '—'}`, sync].join('\n');
+  const tip = [`shared with your team · by ${sh.by === tm.me ? 'you' : name(sh.by)}${sh.at ? `, ${ago(sh.at)} ago` : ''}`, `people: ${people.map(name).join(', ') || '—'}`, ...(left.size ? [`left: ${[...left].map(name).join(', ')}`] : []), sync].join('\n');
   return h('span', { class: `shchip${sh.error ? ' err' : ''}`, title: tip }, '⇄', people.length > 1 ? ` ${people.length}` : '');
 }
 /** In flight's plan head: with news from its coordinator, its part of the border lit and the chip saying what. */
@@ -3593,6 +3637,15 @@ initPages({
   sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
   awayOf: (p) => S.away.get(p.key) ?? null,
+  leaveOf: (p) => S.leave.get(p.key) ?? null,
+  askLeave,
+  doLeave,
+  cancelLeave: (p) => (S.leave.delete(p.key), refreshTab({ key: `plan#${p.key}` })),
+  // who takes something of yours when you leave ('' : nobody)
+  settleLeave: (p, kind, id, who) => {
+    const st = S.leave.get(p.key);
+    if (st?.settle) (st.settle[kind][id] = who), refreshTab({ key: `plan#${p.key}` });
+  },
   doAway,
   askAway,
   cancelAway: (p) => (S.away.delete(p.key), refreshTab({ key: `plan#${p.key}` })),

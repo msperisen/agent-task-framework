@@ -78,6 +78,7 @@ import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } fr
 import { startSync, syncRunning } from '../src/syncd.mjs';
 import { findClone, makeWorkspace, remadeText, remakeTaskDirs, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { addPlanRepo, takeInFoundQuietly } from '../src/planrepos.mjs';
+import { leavePlan, leaveReport } from '../src/leave.mjs';
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
 import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
@@ -92,7 +93,7 @@ import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
  * syncing, conflicts, holders, team tasks), worded for one person, as before.
  */
 function soloHelp(text) {
-  const TEAM = [/^  atf plan (share|join|sync)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
+  const TEAM = [/^  atf plan (share|join|sync|leave)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
   const out = [];
   let skipping = false;
   for (const line of text.split('\n')) {
@@ -163,6 +164,12 @@ Setup / plans
                                         only meanwhile (its log kept to look at); refused while
                                         something would be lost (changes not committed, not
                                         synced) or it runs
+  atf plan leave [<plan>] [--to-nobody] [--yes]
+                                        leave a shared plan (without --yes: what it would do):
+                                        your open tasks and questions for you settled first
+                                        (atf give, atf question for; --to-nobody: the rest),
+                                        then left (others see it), synced, removed here;
+                                        atf plan join brings you back
   atf plan continue <plan>              work on it again: a shared plan synced (what others did
                                         meanwhile, its documents); its open tasks' directories
                                         made again, on their branches
@@ -401,7 +408,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'yes', 'can-go', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
+const BOOL = new Set(['add', 'json', 'yes', 'can-go', 'to-nobody', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -1500,7 +1507,7 @@ const commands = {
         } catch {}
         r.repos = repos;
         if (repos.some((x) => x.how === 'failed')) r.note = `some of its repositories could not be cloned: ${repos.filter((x) => x.how === 'failed').map((x) => `${x.name} (${x.error})`).join('; ')}; atf plan repo sync tries again`;
-        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id}): ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
+        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id})${r.back ? ' again: on it again (others see it)' : ''}: ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
       })();
     }
     if (sub === 'sync') {
@@ -1644,6 +1651,49 @@ const commands = {
           ...heldLines,
         ].join('\n'),
       );
+    }
+    if (sub === 'leave') {
+      // leave a shared plan (src/leave.mjs): what is yours settled first (each task given, each
+      // question redirected: atf give, atf question for; --to-nobody: the rest to nobody),
+      // then left, synced and removed here; without --yes: what it would do
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId, actor } = ctx();
+      if (FLAGS.yes && actor.role !== 'human' && actor.id !== HUMAN) die('leaving a plan is your person\'s own decision: they leave it (atf plan leave in their shell, or atf-web: Leave…)');
+      const email = currentPerson(root)?.email ?? null;
+      return (async () => {
+        const cwds = processCwds();
+        let r;
+        let done = null;
+        try {
+          if (FLAGS.yes) done = await leavePlan(root, planId, { actor, email, toNobody: !!FLAGS['to-nobody'], cwds });
+          else r = await leaveReport(root, planId, { email, cwds });
+        } catch (e) {
+          if (!e.report) die(e.message);
+          r = { ...e.report, error: e.message };
+          process.exitCode = 1;
+        }
+        if (done)
+          return out({ ok: true, ...done }, [
+            `${green('✓ left')} ${bold(planId)} ${dim(done.title ?? '')}`,
+            ...Object.entries(done.settled.tasks).map(([t, who]) => dim(`  ${t}: ${who ? shown(who) : 'nobody'}'s now`)),
+            ...Object.entries(done.settled.questions).map(([q, who]) => dim(`  ${q}: for ${who ? shown(who) : 'anyone'} now`)),
+            ...(done.removed.length ? [dim(`  task directories removed: ${done.removed.join(', ')}`)] : []),
+            ...(done.keptScratch ? [dim(`  its scratch folder kept aside: ${done.keptScratch}`)] : []),
+            dim(`others see you left; atf plan join ${planId} brings you back`),
+          ].join('\n'));
+        const n = r.theirs.tasks.length + r.theirs.questions.length;
+        const L = [
+          `${r.error ? red('✗ not left') : yellow('· leave')} ${bold(planId)} ${dim(r.title ?? '')}`,
+          ...(n ? [`  yours, to settle first (someone takes each, or nobody):`] : [dim('  nothing of yours is open in it')]),
+          ...r.theirs.tasks.map((t) => `    ${bold(t.id)} ${t.title} ${dim(`· ${t.status} · atf give ${t.id} <person|nobody>`)}`),
+          ...r.theirs.questions.map((q) => `    ${bold(q.id)} ${String(q.message).split('\n')[0].slice(0, 80)} ${dim(`· atf question for ${q.id} <person|->`)}`),
+          ...(r.dirs.length ? [dim(`  its task directories here go: ${r.dirs.map((x) => x.task).join(', ')}`)] : []),
+          ...r.blockers.map((b) => red(`  ${b}`)),
+          ...(r.error && !r.blockers.length ? [red(`  ${r.error}`)] : []),
+          !r.blockers.length ? dim(`with --yes: left (others see it), synced, removed here${n ? '; --to-nobody: what is not settled goes to nobody' : ''}`) : '',
+        ];
+        return out({ ok: !r.blockers.length && !r.error, dry: !FLAGS.yes, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) }, L.filter(Boolean).join('\n'));
+      })();
     }
     if (sub === 'away') {
       // put away on this devpod (src/away.mjs): its task directories go (open tasks' too, only

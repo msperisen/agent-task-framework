@@ -35,6 +35,8 @@
 //   GET  /api/disk          a plan's task directories here: size, whether each can go (src/disk.mjs)
 //   POST /api/disk/remove   {root, plan, tasks | canGo}: removed, only what can be rebuilt
 //   POST /api/repos/add     {root, plan, repo, why?}: the plan uses it (src/planrepos.mjs)
+//   GET  /api/leave         {root, plan}: what leaving the shared plan would do (src/leave.mjs)
+//   POST /api/leave         {root, plan, settle: {tasks, questions}}: left, synced, removed here
 //   GET  /api/handover      {root, plan, at}: what handing the plan's own clone over would do
 //   POST /api/handover      {root, plan, at}: handed over to the shared clone (src/repos.mjs)
 //   GET  /api/away          what putting a plan away would do (src/away.mjs)
@@ -71,6 +73,7 @@ import { brief, fold, HUMAN, isPersonId } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, humanActor, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { addPlanRepo, ownClonesOf, takeInFoundQuietly } from '../../src/planrepos.mjs';
+import { leavePlan, leaveReport } from '../../src/leave.mjs';
 import { handOver, handOverReport } from '../../src/repos.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
 import { shapeTask } from './starters.mjs';
@@ -559,7 +562,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const persons = Object.fromEntries(Object.values(st.actors ?? {}).filter((x) => x.person).map((x) => [x.id, x.person]));
     // where its tasks worked (docs/team-plans.md, Repositories), whether each is on this devpod
     const repositories = repositoriesOf(st, root).map(({ key, ...r }) => r);
-    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories };
+    // who left it (src/leave.mjs): still named in its log, not offered as someone to give to
+    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories, left: Object.keys(st.left ?? {}) };
   }
 
   /** `only`: the keys of the plans to send (the others the page has: {key, same: true}). */
@@ -1457,6 +1461,27 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           return json(res, 200, { ok: true, ...r });
         } catch (e) {
           return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'GET /api/leave': {
+        const root = known(q.root, q.plan);
+        try {
+          const r = await leaveReport(root, q.plan, { email: currentPerson(root)?.email ?? null });
+          return json(res, 200, { ok: true, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'POST /api/leave': {
+        // the person's own act (atf-web is theirs): what is theirs as they said, then left
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        try {
+          const r = await leavePlan(root, b.plan, { actor: humanActor(), email: currentPerson(root)?.email ?? null, settle: b.settle ?? {} });
+          poll().catch(() => {});
+          return json(res, 200, { ok: true, ...r });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message, ...(e.report ? { report: { ...e.report, dirs: e.report.dirs.map(({ dir, ...x }) => x) } } : {}) });
         }
       }
       case 'GET /api/handover':

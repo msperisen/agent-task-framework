@@ -292,6 +292,7 @@ function taskPage(tab, p) {
 function planPage(tab, p) {
   const st = p.st;
   const awayCard = awayView(p);
+  const leaveCard = leaveView(p);
   const c = p.coordinator || {};
   const coordAgent = (p.agents || []).find((a) => a.role === 'coordinator' && !a.focus && !a.exited);
   const facts = h(
@@ -310,6 +311,7 @@ function planPage(tab, p) {
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, tab }).map(btn)));
   out.push(composer(tab));
   if (awayCard) out.push(awayCard);
+  if (leaveCard) out.push(leaveCard);
   if (p.away) out.push(h('div', { class: 'card' }, h('h3', {}, 'Put away on this devpod'), h('p', {}, `As it was ${ago(p.away.at)} ago, read-only: its task directories were removed${p.away.shared ? ', its documents too, and it is not synced meanwhile (what others did shows when you continue)' : ''}. Continue to work on it again: its open tasks’ directories are made again, on their branches.`)));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
@@ -511,6 +513,38 @@ function folderIcon() {
  * Putting the plan away (src/away.mjs, ctx.awayOf): what would go and what stays, what stands
  * in the way, and the button that does it. Null when not asked for.
  */
+/**
+ * Leaving a shared plan (ctx.leaveOf: /api/leave, src/leave.mjs): what is yours, each with who
+ * takes it (someone on the plan, or nobody), what goes from this devpod; then Leave.
+ */
+function leaveView(p) {
+  const r = ctx.leaveOf?.(p);
+  if (!r) return null;
+  const cancel = h('button', { class: 'btn', onclick: () => ctx.cancelLeave(p) }, 'Cancel');
+  if (r.loading) return h('div', { class: 'card' }, h('h3', {}, 'Leave the plan?'), h('p', { class: 'meta' }, 'syncing it first, then looking at what is yours…'), cancel);
+  if (r.error) return h('div', { class: 'card fail' }, h('h3', {}, 'It cannot be left'), h('p', {}, r.error), cancel);
+  const tm = p.team ?? {};
+  const others = Object.entries(tm.names ?? {}).filter(([e]) => e !== tm.me && !(tm.left ?? []).includes(e));
+  const pick = (kind, id, none) =>
+    h('select', { onchange: (e) => ctx.settleLeave(p, kind, id, e.target.value), title: 'who takes it' },
+      h('option', { value: '', selected: !r.settle[kind][id] ? true : null }, none),
+      ...others.map(([e, n]) => h('option', { value: e, selected: r.settle[kind][id] === e ? true : null }, n)));
+  const blocked = (r.blockers ?? []).length > 0;
+  const n = r.theirs.tasks.length + r.theirs.questions.length;
+  return h('div', { class: `card${blocked ? ' fail' : ''}` },
+    h('h3', {}, blocked ? 'It cannot be left yet' : `Leave “${r.title ?? p.id}”?`),
+    h('p', {}, `After leaving you are no longer on the plan: others see you left, and it goes from this devpod (${r.dirs.length ? `its task directories ${r.dirs.map((x) => x.task).join(', ')}, ` : ''}its folder; its scratch folder is kept aside). Your trace stays in its log; atf plan join brings you back.`),
+    n ? h('p', {}, 'Yours, and who takes each:') : h('p', { class: 'meta' }, 'Nothing of yours is open in it.'),
+    n
+      ? h('div', { class: 'rows' },
+          ...r.theirs.tasks.map((t) => h('div', { class: 'r' }, h('span', { class: `s-${t.status}` }, STATUS_ICON[t.status] ?? ''), h('span', { class: 'm' }, h('b', {}, t.id), ' ', t.title), pick('tasks', t.id, 'nobody'))),
+          ...r.theirs.questions.map((x) => h('div', { class: 'r' }, h('span', {}, '?'), h('span', { class: 'm' }, h('b', {}, x.id), ' ', String(x.message).split('\n')[0]), pick('questions', x.id, 'anyone'))))
+      : '',
+    blocked ? h('p', {}, ...r.blockers.map((b) => h('span', { class: 'c-yellow' }, b, h('br')))) : '',
+    h('div', { class: 'toolbar' },
+      blocked ? h('button', { class: 'btn', onclick: () => ctx.askLeave(p) }, 'Check again') : h('button', { class: `btn danger${r.working ? ' working' : ''}`, disabled: r.working ? true : null, onclick: () => ctx.doLeave(p) }, r.working ? 'Leaving…' : 'Leave the plan'),
+      cancel));
+}
 function awayView(p) {
   const r = ctx.awayOf?.(p);
   if (!r) return null;
