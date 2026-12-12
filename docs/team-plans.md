@@ -378,218 +378,109 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
-### Leaving, putting away, disk (designed 2026-12-11; built: no pause for a shared plan, one clone per repository, handing clones over, the disk view, put away and continue, closing offers the directories, found clones taken in, leave, mute: all of it)
+### Leaving, putting away, disk
 
 A shared plan lives in the database until it is closed. What a person needs is not to
 stop it for everyone but to have it out of their way, or off their disk, and back when
-they continue; and sometimes to leave it.
-
-**No pause for a shared plan.** Pausing writes the plan's status, so it paused the plan for
-everyone (off everyone's Needs you, no notifications) while its agents went on; "on hold"
-is said with a note or a question. A solo plan keeps Pause.
-
-**Each person's relation to a shared plan:**
+they continue; and sometimes to leave it. Pause is a solo plan's only (it writes the plan's
+status: for a shared plan, everyone's).
 
 | | Kept on this devpod | Others see | Back with |
 |---|---|---|---|
 | **Active** | everything | them | |
 | **Muted** | everything | them | Unmute |
-| **Put away** | a stub: the plan's id, where it syncs, where it lived | them | Continue |
-| **Left** | nothing | "Lea left" | Join again |
+| **Put away** | its log and scratch folder; no task directories, no documents | them | Continue |
+| **Left** | nothing (its scratch kept aside) | "Lea left" | Join again |
 
-- **Muted:** off their Needs you and notifications, except what is addressed to them by
-  name (a question `--for lea`, a review of theirs). Nothing is removed. Their own choice,
-  on their devpod only (as Hide: in the browser's or the devpod's settings, not the log).
-- **Put away** frees the disk: the plan's task directories and its local folder go (the
-  log and documents are in the database; its scratch folder is never shared, so it stays in
-  the stub). **Continue** pulls them back, the open tasks' directories made again on their
-  branches. They stay on the plan: questions for them still reach them, their
-  tasks stay theirs, the plan is listed under Put away.
-- **Left:** as Put away, and no longer on the plan. People are derived from the events
-  today, so leaving is an event (`plan.left`, the person); before it, what is theirs is
-  settled, walked through rather than refused: tasks they hold handed to someone or
-  released to nobody, questions for them redirected or dropped. Their trace stays. Joining
-  again undoes it.
+**Mute** (atf-web, yours only, this browser, as Hide): a shared plan off your Needs you
+and notifications, but what is addressed to you by name (a question or a permission for
+your email, a review of yours, a conflict of yours). Nothing is removed. Mute / Unmute on
+the plan's page and in its menu (F); on its header a bell on hover, crossed out in the
+theme's red while muted (a click unmutes), beside Hide (an eye crossed out).
 
-**A task can be put away on its own.** A task directory holds code only (a worktree per
-repository on the task's branch, its build output); what agents and coordinators know is
-the plan's (log, notes, checkpoints, documents, scratch) and stays. No other task works in
-it (each has its own), code building on it comes from its pushed branch, and its changes
-show from that branch against its base. So removing T3's directory is a cleanup, not a
-state: it comes back when an agent or a coordinator with T3 as its focus starts
-(`atf workspace T3`, as on another devpod). The unit is the directory: a task's parts work
-in it (T3.2 in T3's), so T3 goes with its parts, never T3.2 alone. Refused while a session
-runs in it, naming it. A task nobody started has no directory. Putting a plan away is the
-same for all its task directories, and for a shared plan its folder besides.
+**Put away** (src/away.mjs): `atf plan away [--yes]` and atf-web's Put away… (first what
+it would do, then done) remove all the plan's task directories, open tasks' too, under the
+checks below, and a shared plan's documents (`docs/`). Its log stays (small), so the plan
+can still be looked at, read-only (the store refuses writes; it is not synced meanwhile),
+and its scratch folder stays (never shared). Refused while a directory holds something,
+its coordinator or agents run, or a shared plan has what only this devpod has (events not
+synced, documents changed here or held: it is synced first). `atf plan list` and atf-web's
+Plans list it under Put away, off Needs you; what is addressed to the person is not seen
+until they continue. `atf plan continue <id>` (atf-web: Continue) syncs a shared plan and
+makes the directories of the tasks still open again, each on its branch (finished
+meanwhile: not). A solo plan has no database to restore from: putting it away removes its
+task directories only.
 
-**Clones: one per repository per devpod.** What takes the space is the repositories:
-today each plan's project folder has its own clones (cloned by the person; task
-directories are worktrees of them), so a repository worked on in three plans is on the
-devpod three times, with a checkout and build output per task besides. Instead ATF keeps one
-clone per repository (by remote URL) in a folder of its own (`~/atf/repos/<host>/<path>`):
-written by ATF only (cloning, fetching, adding worktrees), possibly bare. Branch names are
-per plan and task (`atf/fee-rules/T3`), so plans never collide in one clone. A repository's
-objects are on disk once. Existing plans keep their clones; a person can hand one over
-(ATF moves it into the shared place when no other one is there, and makes the plan's
-folder use it). A very large repository mostly read can be cloned partially
-(`--filter=blob:none`: contents fetched when needed), an option, not the default.
-
-**Reading and changing are apart.** A plan often reads many repositories and changes a
-few, or changes many:
-
-- **Reading:** beside each shared clone, one checkout of its default branch, read-only on
-  disk, shared by every plan; a plan's folder links it for each repository the plan uses
-  (`fee-rules/payment-service`), so its coordinator and agents look and search across them
-  as today. Exploring twenty repositories costs a plan nothing. Read-only, because a
-  `git checkout` or a commit there would change it for every plan: it fails, and the agent
-  asks. Brought up to date when asked or when a coordinator starts, while nothing reads it
-  (a plan reading at a commit of its own until it updates: later, if needed). Reading
-  another branch (a release, a colleague's) gets a read-only worktree of its own, removable
-  at any time.
-- **Changing:** a task's directory has a worktree only for the repositories it changes, on
-  the task's branch: one repository, one checkout; twelve, twelve; the history never twice.
-  A repository a task starts to change is added to it (`atf workspace T3 --repo …`).
-
-**Which repositories a plan uses** is the plan's, by URL (an event, the same for everyone):
-someone joining or continuing on another devpod gets the missing ones cloned and linked;
-Repositories shows each as read or changed (by T3, T5); the cleanup knows which shared
-clones are in use. Getting one and registering it are one step, `atf plan repo add <url or
-clone>` (cloned into the shared place if missing, linked, recorded: who, why), run by the
-coordinator when it needs one (its prompt and the skill say so, and there is no other way
-into the plan's folder) or by a person (atf-web: Repositories › Add). Automatic as well: a
-repository a task changes (`atf workspace --repo`, as today); a plan's older clones offered
-once ("these 7 clones are here: register them with the plan?", and hand them over).
-`atf plan repo remove` unlinks and unrecords; refused while a task directory has a worktree
-of it; the shared clone stays while another plan uses it.
-
-**Agents use git, not ATF, and that is fine.** Models are trained on git: they will
-`git clone` into the plan's folder, make branches, `git worktree add`. Nothing relies on
-them going through ATF; git's state is the truth, ATF's records follow it:
-
-- **Found and taken in:** on a coordinator's start, on sync and before any cleanup, ATF
-  looks for repositories and worktrees in the plan's folder it does not know: one is
-  registered by its remote URL (marked found, shown in Repositories) and offered to be
-  handed over ("payment-service was cloned into fee-rules/ by w2 (1.4 GB): use the shared
-  clone?"). Adapters that see shell commands (src/permissions.mjs reads them) can take a
-  `git clone` in when it runs; not needed.
-- **Branches as git has them:** a task's branch and base are read from git, not only from
-  the record.
-- **The shared part guarded:** reading checkouts read-only, shared clones written by ATF
-  only; agents work in their task's worktrees.
-- **Cleanup trusts git only** (below): a clone made behind ATF's back is protected by the
-  same checks.
-- Not blocking `git clone` through a harness's hooks: possible in some (Claude Code), not
-  in others (Copilot), and it fights the model; finding and taking in works everywhere.
-
-**A task's base is explicit; merging is the coordinator's.** A task's branch starts from
-what the coordinator gives when its directory is made (`atf workspace T3 --base
-origin/main`, `--base atf/fee-rules/T2` to build on T2, a release branch); without one,
-from the plan's default if it has one (optional: "this plan works against
-`feature/late-fees`"), else the repository's default branch (`origin/HEAD`), freshly
-fetched: never what a shared clone happens to have checked out. Where a task goes when done
-is the coordinator's to organise, per task and changeable: a merge request to `main`, into a
-plan branch merged once at the end, stacked on another task, or left to a person. ATF
-prescribes none of it; it records each task's branch and base (a restarted coordinator,
-another person sees how the work is organised) and reads from git whether a branch is
-merged and where. People merge (merge requests, review); a coordinator can say a task's
-merge request can go, a workspace (GitLab) can open it. A branch merged into its target: its
-task's directory can go without asking.
-
-**Only what can be rebuilt is removed.** Before a task directory or a clone goes, ATF
-checks each repository in it:
-
-- uncommitted changes, or commits not pushed (on the task's branch or any local branch),
-  or stashes: offered to push them (the task's branch) or save them as a ref (Finished
-  work stays reachable), else that one is kept, saying why;
-- ignored files: build output is rebuilt, local settings (`.env`, an IDE's) are not; ATF
-  lists ignored files outside the usual build folders (`node_modules`, `target`, `dist`,
-  …) with their size, and the person decides;
-- a clone still used by another plan's task directories stays (only the worktrees go).
-
-**Solo plans** have no database to restore from: their folder stays (it is small, the log
-and documents); putting one away removes its task directories only, under the same
-checks. Closing a plan (solo or shared) offers to remove its task directories.
-
-**Disk, in atf-web:** per plan, its task directories and the clones they use, each with its
-size and whether it can go (pushed, merged, or what holds it back); finished tasks whose
-branch is merged first. Removing is a button per directory and one for all that can go.
-The shared clones have a list of their own: size, which plans use them, last fetched.
-
-**Built (2026-12-11):** Pause off for shared plans; one clone per repository
-(src/repos.mjs: bare clones in `~/atf/repos` (`ATF_REPOS_DIR`, `[repos] dir`), made from a
-clone of it here when there is one (its objects hardlinked) else from the URL; reading
-checkouts locked, their own git metadata too, so a checkout or a commit there fails;
-`atf plan repo add|remove|sync|update`, the list naming clones in the plan's folder it does
-not list; joining links them; task directories are worktrees of the shared clone, a new
-branch from `--base` or `origin/HEAD`, tracking nothing; the coordinator's prompt and the
-skill say so). Handing an older plan's clones over: `atf plan repo hand-over <clone> | --all`
-(src/repos.mjs handOver): first what it would do (branches, stashes, tags, ignored files
-with sizes, the disk freed); with `--yes` its branches (unpushed too), stashes (as
-`refs/atf/stash/<name>/<n>`) and tags copied into the shared clone and checked there,
-ignored files that are not build output moved to `.atf/kept/<clone>`, then the clone
-removed and its path a link to the checkout. Refused with changes not committed, other
-worktrees of it, or a branch differing from the shared clone's of the same name. The disk
-view (2026-12-12, src/disk.mjs): `atf disk` (the plan's task directories, each with its size
-and whether it can go: merged, pushed, or committed and kept on its branch; its own clones),
-`--all` (every plan here, the shared clones with their task directories and last fetch);
-`atf disk remove <task>… [--open] | --can-go [--yes]`; atf-web's Task directories show the
-size with a Remove button per directory and one for all that can go. Only finished tasks'
-directories (done, cancelled, failed): an open task's is where its agent works, or will (a
-process working there now is all the check would see); the CLI takes one by name with
-`--open`, and freeing a whole plan, open tasks included, is Put away. A directory stays with changes not
-committed, commits on no branch, or a process working in it (any process's working
-directory, lsof or /proc: sessions, agents in any harness, a terminal); ignored files that
-are not build output and files beside the repositories go to `.atf/kept/<directory>`.
-Only finished tasks' directories go one by one (an open one by name, `--open`). Put away
-and Continue (2026-12-12, src/away.mjs): `atf plan away [--yes]` (first what it would do)
-removes all the plan's task directories, open tasks' too, under the same checks, and a
-shared plan's documents (`docs/`); its log stays (small), so a plan put away can still be
-looked at, read-only (the store refuses writes; it is not synced meanwhile), and its scratch
-folder stays (never shared); refused while a directory holds something, its coordinator or
-agents run (the session daemon's), or a shared plan has what only this devpod has (events
-not synced, documents changed here or held: it is synced first). `atf plan continue <id>`
-syncs a shared plan (what others did meanwhile, its documents) and makes the directories
-of the tasks still open again, each on its branch from the shared clone (finished meanwhile:
-not). Whenever a task directory is made again (Continue, `atf workspace`), what was set aside
-from it (`.atf/kept/<dir>`: a `.env`, notes) moves back, never over a file that is there. The sync process leaves a
-plan put away alone; `atf plan list` and atf-web's Plans list them under Put away
-(Continue), off Needs you; atf-web: Put away… on a plan's page shows what it would do, then
-does it. While put away, what is addressed to the person is not seen until they continue.
-Closing a plan offers its task directories (2026-12-12): a closed plan's can all go, open
-tasks' too (nobody works there any more), under the same checks; `atf plan status
-completed|failed|cancelled` and atf-web's Close say how many are still here, and a closed
-plan's page shows only those, with Remove them (what stays says why). Reopening it (atf-web,
-`atf plan status active`) makes its open tasks' directories again, as Continue does (in a
-shared plan only the ones made by you: a teammate's belong on their devpod).
-Found clones taken in (2026-12-12, src/planrepos.mjs): a clone in the plan's folder it does
-not list (made behind ATF's back) is registered by its remote URL, marked found (where:
-`at`), when a coordinator starts, before any cleanup (`atf disk`, putting away) and when
-the person looks (`atf plan repo`, atf-web's plan page); never for a closed or put-away
-plan. Taking in only records: handing a clone over changes the folder, so it is offered,
-not done. atf-web's Repositories: found ones marked, the plan's own clones with their size
-and Hand over… (what it would do first: branches, stashes, tags, what is kept aside; then
-done), and Add a repository… (its URL or a clone of it, why on the next line; the same as
-`atf plan repo add`). Not taken in on sync (a scan per sync is too often for what it buys).
-Leave (2026-12-12, src/leave.mjs): `atf plan leave [--to-nobody] [--yes]` and atf-web's
-Leave… on a shared plan. What is the person's (open tasks they hold, open questions for
-them by name or their own "human") is walked through: each given to someone on the plan or
-to nobody (atf-web: a choice per item; the command line: `atf give`, `atf question for`,
+**Leave** (src/leave.mjs, shared plans): `atf plan leave [--to-nobody] [--yes]` and
+atf-web's Leave…. What is the person's (open tasks they hold, open questions for them by
+name or their own "human") is walked through: each given to someone on the plan or to
+nobody (atf-web: a choice per item; the command line: `atf give`, `atf question for`,
 `--to-nobody` for the rest); refused while something is not settled, or under putting
-away's checks. Then, in one write, the settling and `plan.left` (the person; others see
-"… left the plan" in the log), synced before anything goes; then its task directories and
-folder go (its scratch kept aside in .atf/kept/<plan>-scratch). Only the person leaves
-(never their coordinator). `atf plan join` again writes `plan.left` {back: true}.
-Mute (2026-12-12, atf-web): Mute on a shared plan's page, or its menu (F) (yours only,
-this browser, as Hide): off Needs you and notifications but what is addressed to the person by name (a
-question or a permission for their email, a review of theirs, a conflict of theirs); its
-header shows a bell crossed out, which unmutes when clicked (as does Unmute on its page);
-unmuted, the bell shows on hover beside hide (an eye crossed out), and mutes. Every step of this section is built.
+away's checks. Then, in one write, the settling and `plan.left` (others see "… left the
+plan" in the log, the ⇄ tooltip names them), synced before anything goes; then its task
+directories and folder go (its scratch kept aside in `.atf/kept/<plan>-scratch`). Only
+the person leaves, never their coordinator. `atf plan join` again writes `plan.left`
+{back: true}; their trace stays throughout.
 
-**Order:** Pause off for shared plans; one clone per repository, with reading checkouts,
-`atf plan repo add` and finding clones made behind ATF's back (the largest saving: what
-fills devpods at work is clones); explicit bases; the disk view with safe removal of task
-directories (solo and shared); Put away and Continue; Leave (the event and the settling);
-Mute.
+**Closing and reopening:** a closed plan's task directories can all go, open tasks' too
+(nobody works there any more), under the same checks; `atf plan status
+completed|failed|cancelled` and atf-web's Close say how many are still here, and a closed
+plan's page shows only those, with Remove them (what stays says why). Reopening it
+(atf-web, `atf plan status active`) makes its open tasks' directories again, as Continue
+does (in a shared plan only the ones made by you: a teammate's belong on their devpod).
+
+**One clone per repository** (src/repos.mjs): bare clones in `~/atf/repos/<host>/<path>`
+(`ATF_REPOS_DIR`, `[repos] dir`), written by ATF only, made from a clone of it here when
+there is one (its objects hardlinked) else from the URL. Branch names are per plan and task
+(`atf/fee-rules/T3`), so plans never collide in one clone.
+
+- **Reading:** beside each shared clone, one checkout of its default branch, locked (its
+  own git metadata too, so a checkout or a commit there fails), shared by every plan; a
+  plan's folder links it for each repository the plan uses (`fee-rules/payment-service`).
+  `atf plan repo update` brings it up to date.
+- **Changing:** a task's directory has a worktree of the shared clone only for the
+  repositories it changes, a new branch from `--base` (`origin/main`, `atf/fee-rules/T2`
+  to build on T2) or else `origin/HEAD`, freshly fetched, tracking nothing. A repository a
+  task starts to change is added to it (`atf workspace T3 --repo …`). Where a task's branch
+  goes when done is the coordinator's to organise; ATF records its branch and base.
+- **Which repositories a plan uses** is the plan's, by URL: `atf plan repo
+  add|remove|sync|update` (add: cloned into the shared place if missing, linked, recorded
+  with who and why; atf-web: Repositories › Add a repository…, its URL or a clone of it,
+  why on the next line). Joining links them. `remove` is refused while a task directory has
+  a worktree of it; the shared clone stays while another plan uses it. The coordinator's
+  prompt and the skill say so.
+- **Found clones** (src/planrepos.mjs): agents use git, not ATF, and that is fine. A clone
+  in the plan's folder it does not list (made behind ATF's back) is registered by its
+  remote URL, marked found, when a coordinator starts, before any cleanup (`atf disk`,
+  putting away) and when the person looks (`atf plan repo`, atf-web's plan page); never for
+  a closed or put-away plan, not on sync (a scan per sync is too often for what it buys).
+  Taking in only records.
+- **Handing a clone over:** `atf plan repo hand-over <clone> | --all` and atf-web's
+  Repositories › Hand over… (the plan's own clones with their size): first what it would do
+  (branches, stashes, tags, ignored files with sizes, the disk freed); then its branches
+  (unpushed too), stashes (as `refs/atf/stash/<name>/<n>`) and tags copied into the shared
+  clone and checked there, ignored files that are not build output moved to
+  `.atf/kept/<clone>`, the clone removed and its path a link to the checkout. Refused with
+  changes not committed, other worktrees of it, or a branch differing from the shared
+  clone's of the same name.
+
+**Disk** (src/disk.mjs): `atf disk` shows the plan's task directories, each with its size
+and whether it can go (merged, pushed, or committed and kept on its branch), and its own
+clones; `--all` every plan here, the shared clones with their task directories and last
+fetch. `atf disk remove <task>… [--open] | --can-go [--yes]`; atf-web's Task directories
+show the size with a Remove button per directory and one for all that can go. Only
+finished tasks' directories (done, cancelled, failed) go one by one: an open task's is
+where its agent works, or will (the CLI takes one by name with `--open`; freeing a whole
+plan, open tasks included, is Put away). A task directory is code only (worktrees, build
+output; what agents know is the plan's), so removing it is a cleanup, not a state; the unit
+is the directory (T3 goes with its parts, never T3.2 alone).
+
+**Only what can be rebuilt is removed.** A directory stays with changes not committed,
+commits on no branch, or a process working in it (any process's working directory, lsof or
+/proc: sessions, agents in any harness, a terminal), saying why. Ignored files that are not
+build output (`node_modules`, `target`, `dist`, … are) and files beside the repositories go
+to `.atf/kept/<directory>`; whenever the directory is made again (Continue, reopening,
+`atf workspace`), they move back, never over a file that is there.
 
 ### Documents
 
@@ -744,9 +635,6 @@ Another person's coordinator of a shared plan runs under a name of its own
 
 ## To do
 
-- Leaving, putting away, disk (designed above): Pause off for shared plans, one clone per
-  repository (reading checkouts, `atf plan repo add`, clones found), explicit bases, the
-  disk view, Put away / Continue, Leave, Mute.
 - A shared plan's sync on a real Azure server (`atf team check` first).
 - `atf plan new --share`: a plan created shared.
 - atf-web's task directories and "another devpod" diffs, seen in a browser (built and
