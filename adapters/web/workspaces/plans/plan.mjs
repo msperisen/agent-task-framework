@@ -11,7 +11,7 @@ const RUN_KINDS = new Set(['maven', 'tests', 'pipeline', 'build', 'deploy', 'wai
  * A plan's row in the index: enough to compare plans at a glance. `forYou`: its items that
  * wait for the human (the server counts them: src/core.mjs driverInbox).
  */
-export function indexRow(st, { root, project, forYou = 0 }) {
+export function indexRow(st, { root, project, forYou = 0, forYouNamed = 0, away = null }) {
   const c = st.counts ?? {};
   return {
     key: `${root}#${st.id}`,
@@ -21,7 +21,8 @@ export function indexRow(st, { root, project, forYou = 0 }) {
     goal: st.goal ?? '',
     project,
     status: st.status,
-    open: OPEN.has(st.status),
+    open: OPEN.has(st.status) && !away, // put away (src/away.mjs): with the closed ones, read-only
+    away: away ? { at: away.at ?? null, freed: away.freed ?? null } : null,
     total: st.total ?? 0,
     done: c.done ?? 0,
     progress: st.progress ?? 0,
@@ -29,6 +30,7 @@ export function indexRow(st, { root, project, forYou = 0 }) {
     blocked: c.blocked ?? 0,
     review: c.review ?? 0,
     forYou,
+    forYouNamed, // of them addressed to you by name: what a muted plan counts
     shared: !!st.shared,
     coordinator: st.coordinator ?? null,
     created_at: st.created_at ?? null,
@@ -72,8 +74,11 @@ export function docPlan(st, { said = null } = {}) {
       taken: t.taken ?? null,
       steps: (t.steps ?? []).map((s) => ({ n: s.n, title: s.title, status: s.status })),
       notes: (t.notes ?? []).filter((n) => n.kind !== 'seen').map(note),
-      history: (t.history ?? []).filter((x) => x.type === 'status').map((x) => ({ seq: x.seq, ts: x.ts, actor: x.actor, ...(x.person ? { person: x.person } : {}), from: x.from, to: x.to, message: x.message ?? null })),
+      history: (t.history ?? []).filter((x) => x.type === 'status').map((x) => ({ seq: x.seq, ts: x.ts, actor: x.actor, ...(x.person ? { person: x.person } : {}), from: x.from, to: x.to, message: x.message ?? null, ...(x.blocked ? { blocked: x.blocked } : {}) })),
       artifacts: (t.artifacts ?? []).filter((a) => !a.live && !a.cmd && !RUN_KINDS.has(a.kind)).map((a) => ({ seq: a.seq, ts: a.ts, actor: a.actor, ...(a.person ? { person: a.person } : {}), kind: a.kind, ref: a.ref, description: a.description ?? null })),
+      // (the Lanes: when it showed signs of work, when it changed hands)
+      activity: [...(t.history ?? []).filter((x) => x.type === 'progress' || x.type === 'step' || x.type === 'steps'), ...(t.notes ?? []).filter((n) => n.kind !== 'seen'), ...(t.artifacts ?? [])].map((x) => x.ts).filter(Boolean).sort(),
+      moves: (t.history ?? []).filter((x) => x.type === 'held' || x.type === 'assigned').map((x) => ({ ts: x.ts, type: x.type, to: x.type === 'held' ? x.holder ?? null : x.assignee ?? null, from: x.from ?? null, actor: x.actor, person: x.person ?? null })),
       changes_requested: !!t.changes_requested,
       created_at: t.created_at ?? null,
       started_at: t.started_at ?? null,
@@ -280,6 +285,123 @@ export function timeline(doc) {
     for (const a of t.artifacts) add({ seq: a.seq, ts: a.ts, task: id, kind: a.kind, text: a.description ?? '', ref: a.ref, actor: a.actor, person: a.person ?? null });
   }
   return out.sort((a, b) => b.ts.localeCompare(a.ts) || b.seq - a.seq);
+}
+
+/** A stretch at work with nothing written to the plan longer than this is quiet (Lanes). */
+export const QUIET_MS = 30 * 60_000;
+const LANE_STATES = { todo: 'waiting', in_progress: 'working', blocked: 'blocked', review: 'review' };
+
+/**
+ * Where the time went (the Lanes, docs/plans-workspace-design.md): per task its time in each
+ * state, from the status changes in its history: waiting to start (`todo`), working
+ * (`in_progress`), blocked (on whom: `human`, `coordinator`, `tasks`), in review (whose:
+ * `human` or `agent`); quiet stretches while working (nothing written to the plan for
+ * `quietMs`: progress, steps, notes, artifacts); when it changed hands. Open stretches end at
+ * `now` (a closed plan's: when it closed). Parents span their parts. Plus the plan's totals per
+ * state and the tasks that took longest in each. Time in ms since the epoch.
+ */
+export function lanes(doc, now = Date.now(), quietMs = QUIET_MS) {
+  const ms = (ts) => (ts ? Date.parse(ts) : NaN);
+  const ok = Number.isFinite;
+  const open = OPEN.has(doc.status);
+  // a closed plan ends when it was last written to, not now
+  let last = ms(doc.created_at);
+  for (const id of doc.order) for (const h of doc.tasks[id].history) if (ok(ms(h.ts))) last = ok(last) ? Math.max(last, ms(h.ts)) : ms(h.ts);
+  const end = open ? now : Math.max(ok(ms(doc.updated_at)) ? ms(doc.updated_at) : 0, ok(last) ? last : 0) || now;
+  let start = ms(doc.created_at);
+  const rows = {};
+  const totals = { waiting: 0, working: 0, quiet: 0, 'blocked-human': 0, 'blocked-coordinator': 0, 'blocked-tasks': 0, 'review-human': 0, 'review-agent': 0 };
+  for (const id of doc.order) {
+    const t = doc.tasks[id];
+    if (t.children.length) continue;
+    const created = ok(ms(t.created_at)) ? ms(t.created_at) : ok(ms(t.history[0]?.ts)) ? ms(t.history[0].ts) : ms(doc.created_at);
+    if (!ok(created)) continue;
+    if (!ok(start) || created < start) start = created;
+    const segs = [];
+    let cur = { state: 'todo', from: created, who: null, by: null, person: null };
+    let endMark = null;
+    const close = (to) => {
+      if (LANE_STATES[cur.state] && to >= cur.from) segs.push({ ...cur, state: LANE_STATES[cur.state], to });
+    };
+    for (const h of [...t.history].sort((a, b) => a.seq - b.seq)) {
+      const at = ms(h.ts);
+      if (!ok(at)) continue;
+      close(at);
+      cur = { state: h.to, from: at, who: h.to === 'blocked' ? h.blocked ?? null : h.to === 'review' ? (t.reviewer === 'human' ? 'human' : 'agent') : null, by: h.actor ?? null, person: h.person ?? null };
+      endMark = ENDED.has(h.to) ? { state: h.to, at, by: h.actor ?? null, person: h.person ?? null } : null;
+    }
+    if (!endMark) close(Math.max(end, cur.from));
+    if (segs.length && !endMark) segs[segs.length - 1].open = true;
+    const acts = t.activity.map(ms).filter(ok);
+    // quiet: at work with nothing written for longer than quietMs (to now, if still at work)
+    const quiet = [];
+    for (const g of segs.filter((x) => x.state === 'working')) {
+      let prev = g.from;
+      for (const a of [...acts.filter((x) => x > g.from && x < g.to), g.to]) {
+        if (a - prev > quietMs) quiet.push({ from: prev, to: a, open: a === g.to && !!g.open });
+        prev = a;
+      }
+    }
+    const sum = (f) => segs.filter(f).reduce((n, x) => n + (x.to - x.from), 0);
+    const firstStart = segs.find((x) => x.state === 'working')?.from ?? null;
+    const st = {
+      waiting: sum((x) => x.state === 'waiting' && (firstStart == null || x.from < firstStart)),
+      working: sum((x) => x.state === 'working'),
+      blocked: sum((x) => x.state === 'blocked'),
+      review: sum((x) => x.state === 'review'),
+      quiet: quiet.reduce((n, x) => Math.max(n, x.to - x.from), 0),
+      blockedOn: { human: sum((x) => x.state === 'blocked' && x.who === 'human'), coordinator: sum((x) => x.state === 'blocked' && (x.who ?? 'coordinator') === 'coordinator'), tasks: sum((x) => x.state === 'blocked' && x.who === 'tasks') },
+      quietAll: quiet.reduce((n, x) => n + (x.to - x.from), 0),
+      stretches: segs.filter((x) => x.state === 'working').length, // started, then resumed
+      sentBack: t.history.filter((h) => h.from === 'review' && (h.to === 'in_progress' || h.to === 'todo')).length,
+      writes: acts.length,
+      age: (endMark?.at ?? Math.max(end, created)) - created, // added to its end, or to now
+      lead: endMark ? endMark.at - created : null,
+      cycle: endMark && firstStart != null ? endMark.at - firstStart : null,
+      started: firstStart != null,
+    };
+    for (const x of segs) {
+      const k = x.state === 'blocked' ? `blocked-${x.who ?? 'coordinator'}` : x.state === 'review' ? `review-${x.who}` : x.state;
+      totals[k] = (totals[k] ?? 0) + (x.to - x.from);
+    }
+    totals.quiet += quiet.reduce((n, x) => n + (x.to - x.from), 0);
+    rows[id] = { id, from: created, to: endMark?.at ?? end, segs, end: endMark, quiet, activity: acts, moves: t.moves.map((m) => ({ ...m, at: ms(m.ts) })).filter((m, i, all) => ok(m.at) && (m.type === 'held' || all.slice(0, i).some((x) => x.type === 'assigned'))), stats: st };
+  }
+  // parents: from their first part's start to their last's end
+  for (const id of [...doc.order].reverse()) {
+    const t = doc.tasks[id];
+    if (!t.children.length) continue;
+    const kids = t.children.map((c) => rows[c]).filter(Boolean);
+    if (kids.length) rows[id] = { id, group: true, from: Math.min(...kids.map((k) => k.from)), to: Math.max(...kids.map((k) => k.to)), open: kids.some((k) => !k.end) };
+  }
+  const leaves = Object.values(rows).filter((r) => !r.group);
+  const top = (f, n = 3) => leaves.map((r) => ({ id: r.id, ms: f(r) })).filter((x) => x.ms > 0).sort((a, b) => b.ms - a.ms).slice(0, n);
+  return {
+    start: ok(start) ? start : end,
+    end,
+    open,
+    rows,
+    totals,
+    top: {
+      working: top((r) => r.stats.working),
+      blocked: top((r) => r.stats.blocked),
+      review: top((r) => r.stats.review),
+      quiet: top((r) => r.stats.quiet),
+      waiting: top((r) => r.stats.waiting),
+    },
+  };
+}
+
+/** A duration as people say it: 40 s, 12 min, 3 h 05, 2 d 4 h. */
+export function span(ms) {
+  if (ms == null || !Number.isFinite(ms)) return '';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} h ${String(m % 60).padStart(2, '0')}`;
+  return `${Math.floor(h / 24)} d ${h % 24} h`;
 }
 
 /**

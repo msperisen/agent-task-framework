@@ -617,6 +617,9 @@ const openLive = (p, task, ref = null) => {
   if (ref && v.ref !== ref) (v.ref = ref), (v.rt.item = null), insp().refresh();
   return v;
 };
+// a workspace's own page about a plan (or one of its tasks): `render(el)` draws it, again on each refresh;
+// one page in place of another (stepping through rows with keys), not a step each
+const openPage = (p, o) => insp().open({ key: `page#${p.key}#${o.id}`, kind: 'page', pk: p.key, task: o.task ?? null, title: o.title ?? '', render: o.render }, { replace: o.replace ?? insp().current()?.kind === 'page' });
 // {find: {terms, line, text}}: shown at that place (a search's hit), its terms marked
 let findN = 0;
 const openFile = (p, path, o = {}) => insp().open({ key: `file#${p.root}#${path}`, kind: 'file', pk: p.key, path, find: o.find ? { ...o.find, n: ++findN } : null }, { replace: !!o.replace });
@@ -641,6 +644,7 @@ function headOf(v) {
   if (t) for (const x of parentsOf(p, t)) crumbs.push({ label: `${x.id} ${x.title}`, run: () => openTask(p, x.id) });
   if (v.task) crumbs.push({ label: `${v.task} ${t?.title ?? ''}`, run: v.kind === 'task' ? null : () => openTask(p, v.task) });
   if (v.kind === 'need') crumbs.push({ label: v.snap ? needTitle(v, v.snap, p) : 'Needs you' });
+  if (v.kind === 'page' && v.title) crumbs.push({ label: v.title });
   if (v.kind === 'file') crumbs.push({ label: v.path });
   if (v.kind === 'diff' && v.file) crumbs.push({ label: v.file });
   if (v.kind === 'docvers') crumbs.push({ label: `${v.path} · versions` });
@@ -664,6 +668,13 @@ function headOf(v) {
       { label: 'Changes', on: v.kind === 'planchanges', run: viaItem(() => openPlan(p, 'planchanges')) },
       { label: 'Diff', on: v.kind === 'diff', run: viaItem(() => openDiff(p, null)) },
     ];
+  if (v.kind === 'page' && p?.st && t)
+    tabs = [
+      { label: v.title || 'Page', on: true, run: () => {} },
+      { label: 'Task', on: false, run: () => openTask(p, t.id, { replace: false }) },
+      ...(!t.children.length ? [{ label: 'Live', on: false, run: () => openLive(p, t.id) }] : []),
+      { label: 'Changes', on: false, run: () => openDiff(p, t.id) },
+    ];
   if (item) tabs.unshift({ label: 'This item', on: v.kind === 'need', run: () => v.kind !== 'need' && box.toItem(item.key) });
   const agent = p && t ? agentOf(p, t.owner) : null;
   const tools = agent && agent.role !== 'coordinator' ? [h('button', { class: 'btn', title: 'its agent’s terminal (g)', onclick: () => showTerminal(agent.handle, true) }, h('span', { class: `dot ${agent.status}` }), ` ${agent.name}`)] : [];
@@ -685,6 +696,14 @@ function renderView(v, el) {
   if (v.kind === 'newplan') return newPlanPage(v, el);
   const p = planByKey(v.pk);
   if (v.kind === 'need') return needPage(v, el);
+  if (v.kind === 'page') {
+    if (!v.render) return void el.replaceChildren(h('div', { class: 'empty' }, 'Open it again from its workspace.'));
+    try {
+      return void v.render(el);
+    } catch (e) {
+      return void el.replaceChildren(h('div', { class: 'empty' }, `This page failed: ${e.message}`));
+    }
+  }
   if ((v.kind === 'planlog' || v.kind === 'planchanges') && p?.st) {
     el.replaceChildren(h('div', { class: 'list' }, v.kind === 'planlog' ? logList(p) : changesList(p)));
     return;
@@ -841,8 +860,13 @@ const ws = createWorkspaces({
       const it = p && [...itemsOf(p), ...(p.attention?.others ?? [])].find((x) => (m.question ? x.kind === 'plan-question' && x.question === m.question : m.conflict ? x.kind === 'conflict' && x.conflict === m.conflict : m.taken ? x.kind === 'taken' && x.task === m.taken : false));
       return it ? (openItem(it, p), true) : false;
     },
+    // muted by you (a shared plan, this browser): only what is addressed to you by name counts
+    muted: (key) => S.muted?.has(key) ?? false,
     sharedChip: (key, team = null) => sharedChip(planByKey(key)?.team ? planByKey(key) : { team }) || null,
     openDiff: (key, task, file) => planByKey(key) && openDiff(planByKey(key), task, file),
+    // a page of the workspace's own in the details: {id, title, task?, render(el), replace?}; drawn again on each refresh, and on refreshPage()
+    openPage: (key, o) => planByKey(key) && (openPage(planByKey(key), o), true),
+    refreshPage: () => refreshIf((v) => v.kind === 'page'),
     // the cockpit's viewer: Markdown rendered (sanitized), code highlighted
     render: {
       markdown: (text, opts) => renderMarkdown(text, opts),

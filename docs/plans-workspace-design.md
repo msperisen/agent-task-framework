@@ -36,7 +36,25 @@ Three columns.
     checkpoints and other notes (the plan's and its tasks'), what tasks left (commits,
     branches, links). Not the raw log: no steps, no progress beats. 400 first, the rest on
     request.
-  - **Search** (`/`, the third view): everything in the plan, full text, on a page of its
+  - **Lanes** (`w`): where the time went, to find the bottlenecks. One lane per task in the
+    plan's order (parts as a line over their tasks), on the plan's time axis: waiting to
+    start, at work, blocked (on you, on the coordinator, on other tasks), in review (by you,
+    by an agent), an end mark (done, failed, cancelled); hatched where it was quiet at work
+    (nothing written to the plan for 30 min: progress, steps, notes, artifacts; its agent
+    may still have worked in its terminal), dots where something was written, ↷ where it
+    changed hands. Hover: each stretch's state, times, length, who. Above: the tasks' time
+    added up per state (once started; waiting to start apart) and the three longest at
+    work, blocked, in review, quiet at work and waiting to start, each a click to its
+    lane. A lane (a click, or `j k` to it) opens its page in the details, the numbers
+    first: lead time (or age), cycle time, at work (in how many stretches), blocked (on
+    whom), in review (sent back how often), waiting to start, quiet at work, written to
+    the plan, changed hands; each with its rank among the plan's tasks (`2nd longest of
+    36`); its own bar and its stretches (from, how long, by whom); then the task in brief
+    (its description cut short, the whole task one click away). A part's: its span, its
+    tasks' time added up, a table of its tasks. Its chips show the whole plan or its last 7 days, 24 h or 3 h. The lanes keep
+    the plan's order (nothing sorted by length); live, only open bars grow. Blocked
+    stretches recorded before the log said on whom count as on the coordinator.
+  - **Search** (`/`, the fourth view): everything in the plan, full text, on a page of its
     own: a box, the sources with how many places each has (a click: that one only), the
     hits by source.
     - **Plan log:** every event (what was created, said, decided, asked and answered,
@@ -65,7 +83,12 @@ Three columns.
   (on which task, between whom), your tasks someone took over; yours first, with the accent
   edge. A row opens it as Needs you does (`atf.openNeed`: Answer, Take it, Drop, Settled,
   Seen). Nothing open: no section. The Timeline has the plan questions asked and answered
-  (or dropped) and the conflicts.
+  (or dropped) and the conflicts. Muted in the cockpit (yours, this browser: `atf.muted`):
+  🔕 on its row, and only what is addressed to you by name counts for you, as in Needs you.
+- **Put away** on this devpod (docs/team-plans.md, Leaving, putting away, disk): with the
+  closed plans, `put away` in place of its state, read-only as it was, nothing of it for
+  you, no Ask the coordinator; Continue is in its details. A shared plan put away whose log
+  is gone here (only its stub) is not listed. A plan you left is gone from the devpod.
 - **The inspector** (right, its width dragged): the details docked in the workspace's
   column (`atf.inspector`), not sliding in: the plan picked, then the task under the cursor
   (`j k`, a click; in place of the one shown, no back step each), its row marked. Whatever
@@ -84,18 +107,16 @@ Three columns.
   match; what matches (phrases, every term) and where is found in Node, which reads the
   files itself without rg. Files over 4 MB and binary ones are left out (not the log); 200
   files and 500 events at most, all counted).
-- `plan.mjs`: rows, outcomes, a part's stats, the state filter, the timeline, the search,
+- `plan.mjs`: rows, outcomes, a part's stats, the state filter, the timeline, the lanes, the search,
   marks, the index's filter, sort and kept order; pure and tested.
 - The frame: `atf.inspector(el)` docks the details in a workspace's column while it is
   shown (`drawer.js` `dock`); `atf.details()` / `atf.on('details')` say what they show;
   `atf.openTask` / `openPlan` take `{replace}`.
 - Keys (in the workspace only): `j k` the cursor, `l h` unfold / fold, `e` all, `t`
-  Overview / Timeline, `/` the Search, `i` filter the plans, `J K` plans, `p` open /
+  Overview / Timeline, `w` the Lanes, `/` the Search, `i` filter the plans, `J K` plans, `p` open /
   closed / all.
 
 ## Later, if needed
 
 - Dependencies drawn: what blocks what, the critical path.
-- The workspace's place among the tabs (built-in workspaces are ordered by folder name: it
-  comes after Kubernetes).
 - The search over every plan (the index's filter): which plan was that in?

@@ -4,7 +4,7 @@
 // filter), its timeline (what happened, by day) and a search over all of it (when was X
 // done?); the details docked on the right as an inspector, following the cursor. What
 // changed since you last read a plan is marked in place; nothing moves on its own.
-import { outcome, changedSince, filterRows, sortRows, keepOrder, partStats, keepTasks, teamItems, timeline, terms, SOURCES } from './plan.mjs';
+import { QUIET_MS as QUIET, outcome, changedSince, filterRows, sortRows, keepOrder, partStats, keepTasks, teamItems, timeline, lanes, span, terms, SOURCES } from './plan.mjs';
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -79,6 +79,7 @@ export default function mount(host, atf) {
     error: null,
     seen: null, // what had been read of the plan shown, when it was opened (its marks)
     shownTask: null, // the task the inspector shows (of the plan read)
+    range: localStorage.getItem(LAYOUT('range')) || 'all', // the Lanes' time shown: the whole plan, or its last 7 d, 24 h, 3 h
     mode: localStorage.getItem(LAYOUT('mode')) || 'tree', // the plan as 'tree' (Overview) or 'time' (Timeline)
     filter: 'all', // the overview's state filter: all | left | working | waiting | done
     unfold: new Set(), // the parts unfolded in the overview
@@ -176,7 +177,7 @@ export default function mount(host, atf) {
   function drawIndex() {
     const counts = { open: S.rows.filter((r) => r.open).length, closed: S.rows.filter((r) => !r.open).length, all: S.rows.length };
     shows.replaceChildren(
-      ...[['open', 'Open'], ['closed', 'Closed'], ['all', 'All']].map(([v, label]) => el('button', { role: 'tab', 'aria-selected': String(S.show === v), title: v === 'open' ? 'active and paused plans' : v === 'closed' ? 'completed, failed and cancelled plans' : 'every plan', onclick: () => setShow(v) }, label, el('span', { class: 'n' }, String(counts[v])))),
+      ...[['open', 'Open'], ['closed', 'Closed'], ['all', 'All']].map(([v, label]) => el('button', { role: 'tab', 'aria-selected': String(S.show === v), title: v === 'open' ? 'active and paused plans' : v === 'closed' ? 'completed, failed and cancelled plans, and those put away' : 'every plan', onclick: () => setShow(v) }, label, el('span', { class: 'n' }, String(counts[v])))),
     );
     sorts.replaceChildren(
       el('span', { class: 'dim' }, 'Sort'),
@@ -198,12 +199,13 @@ export default function mount(host, atf) {
         el('span', { class: 'mk' }),
         el('span', { class: 'tt' }, r.title),
         sharedMark(r.key, r.shared),
+        r.muted ? el('span', { class: 'mut', title: 'muted (yours only): only what is addressed to you by name counts' }, '🔕') : '',
         changed ? el('span', { class: 'chg', title: `changed since you last read it` }) : '',
         r.forYou ? el('span', { class: 'you', title: `${r.forYou} waiting for you` }, String(r.forYou)) : '',
       ),
       el('div', { class: 'l2' },
         el('span', { class: 'pj' }, r.project),
-        r.status !== 'active' ? el('span', { class: `ps ${r.status}` }, PLAN_STATE[r.status] ?? r.status) : '',
+        r.away ? el('span', { class: 'ps away', title: `put away on this devpod${r.away.at ? ` ${ago(r.away.at)}` : ''}: read-only, as it was; Continue in its details brings it back` }, 'put away') : r.status !== 'active' ? el('span', { class: `ps ${r.status}` }, PLAN_STATE[r.status] ?? r.status) : '',
         el('span', { class: 'bar', title: `${r.done} of ${r.total} tasks done` }, el('i', { style: { width: `${pct}%` } })),
         el('span', { class: 'nums' }, `${r.done}/${r.total}`),
         r.working ? el('span', { class: 'wk', title: 'tasks at work' }, `${r.working} at work`) : '',
@@ -265,6 +267,7 @@ export default function mount(host, atf) {
     }
     if (S.seen == null) S.seen = S.doc?.plan.seq ?? null; // never read before: nothing marked
     redrawDoc();
+    if (atf.details()?.kind === 'page' && atf.details()?.plan === S.sel) atf.refreshPage?.(); // a lane's page: its numbers as they are now
   }
 
   // ---------------------------------------------------------------- the plan (middle)
@@ -320,7 +323,7 @@ export default function mount(host, atf) {
     dInfo.replaceChildren(
       el('div', { class: 'crumbs' }, el('span', { class: 'mk' }), project, ' · ', el('span', { class: 'mono' }, p.id), ' ', sharedMark(r.key, p.shared, S.doc.team), el('span', { class: 'grow' }),
         r.open ? el('button', { class: 'btn', title: 'ask its coordinator, in its terminal', onclick: () => atf.askCoordinator('Where does this plan stand, in a few sentences?', { plan: r.key }) }, 'Ask the coordinator') : ''),
-      el('h1', {}, p.title, ' ', el('span', { class: `ps ${p.status}` }, PLAN_STATE[p.status] ?? p.status)),
+      el('h1', {}, p.title, ' ', r.away ? el('span', { class: 'ps away', title: `put away on this devpod: read-only, as it was when put away (${PLAN_STATE[p.status] ?? p.status})` }, 'put away') : el('span', { class: `ps ${p.status}` }, PLAN_STATE[p.status] ?? p.status)),
       el('div', { class: 'sbar', title: ['done', 'review', 'in_progress', 'blocked', 'todo'].filter((k) => c[k]).map((k) => `${c[k]} ${STATE[k]}`).join(' · ') + ` · of ${p.total}` },
         seg(c.done, 'done', 'done'), seg(c.review, 'review', 'in review'), seg(c.in_progress, 'in_progress', 'at work'), seg(c.blocked, 'blocked', 'waiting'), seg(c.todo, 'todo', 'to do'), seg((c.failed ?? 0) + (c.cancelled ?? 0), 'failed', 'failed or cancelled')),
       why || cp ? el('div', { class: 'stand', title: 'where it stands (click: all of it)', onclick: (e) => e.currentTarget.classList.toggle('all') },
@@ -330,6 +333,7 @@ export default function mount(host, atf) {
     modes.replaceChildren(
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'tree'), title: 'the tasks as a tree, folded to its parts (t)', onclick: () => setMode('tree') }, 'Overview'),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'time'), title: 'what happened, newest first (t)', onclick: () => setMode('time') }, 'Timeline', el('span', { class: 'n' }, String(tl.length))),
+      el('button', { role: 'tab', 'aria-selected': String(S.mode === 'lanes'), title: 'where the time went: each task’s time at work, waiting, blocked, in review, quiet (w)', onclick: () => setMode('lanes') }, 'Lanes'),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'find'), title: 'everything in the plan, its files too, searched (/)', onclick: () => setMode('find') }, 'Search'),
     );
     const n = (f) => (f === 'all' ? p.order.filter((id) => !p.tasks[id].children.length).length : [...keepTasks(p, f, S.doc.me)].filter((id) => !p.tasks[id].children.length).length);
@@ -337,6 +341,7 @@ export default function mount(host, atf) {
     const FILTERS = [['all', 'All', 'every task'], ['left', 'Left', 'what is not done yet'], ['working', 'At work', 'what agents work on now'], ['waiting', 'Waiting', 'questions and reviews'], ['done', 'Done', 'what is done'],
       ...(p.shared ? [['mine', 'Mine', 'the tasks you hold: your coordinator handles them'], ['nobody', 'Nobody’s', 'not held by anyone yet: open to take']] : [])];
     if (S.mode === 'find') return drawChips();
+    if (S.mode === 'lanes') return void chips.replaceChildren(...RANGES.map(([k, label, title]) => el('button', { class: S.range === k ? 'on' : null, title, onclick: () => ((S.range = k), localStorage.setItem(LAYOUT('range'), k), redrawDoc(), drawInfo(r, p, project)) }, label)));
     chips.replaceChildren(...(S.mode === 'tree' ? FILTERS.map(([f, label, title]) => el('button', { class: S.filter === f ? 'on' : null, title, onclick: () => ((S.filter = f), redrawDoc(), drawInfo(r, p, project)) }, label, el('span', { class: 'n' }, String(n(f))))) : []));
   }
   function setMode(m) {
@@ -372,12 +377,12 @@ export default function mount(host, atf) {
       kids = findOf(p);
     } else {
       findSig = null;
-      kids = S.mode === 'time' ? timeOf(p, timeline(p), ch) : treeOf(r, p, ch);
+      kids = S.mode === 'time' ? timeOf(p, timeline(p), ch) : S.mode === 'lanes' ? lanesOf(p) : treeOf(r, p, ch);
     }
     body.replaceChildren(...kids);
     markShown();
     if (S.curKey) body.querySelector(`[data-key="${CSS.escape(S.curKey)}"]`)?.classList.add('cur');
-    chips.style.display = S.mode === 'tree' || S.mode === 'find' ? '' : 'none';
+    chips.style.display = S.mode === 'time' ? 'none' : '';
     q2.style.display = S.mode === 'find' ? '' : 'none';
     main.classList.toggle('finding', S.mode === 'find');
   }
@@ -535,6 +540,152 @@ export default function mount(host, atf) {
     if (evs.length > MAX && !S.more) out.push(el('div', { class: 'px-meta px-hint' }, `${evs.length - MAX} older: `, el('a', { onclick: () => ((S.more = true), redrawDoc()) }, 'show them')));
     return out;
   }
+  // ---- the Lanes: where the time went (plan.mjs lanes), one lane per task in the plan's order
+  const RANGES = [['all', 'Whole plan', 'from its start to now (or its end)'], ['7d', '7 days', 'the last 7 days'], ['24h', '24 h', 'the last 24 hours'], ['3h', '3 h', 'the last 3 hours']];
+  const RANGE_MS = { '7d': 7 * 86400e3, '24h': 86400e3, '3h': 3 * 3600e3 };
+  const LANE = { waiting: 'waiting to start', working: 'at work', blocked: 'blocked', review: 'in review' };
+  const WHO_WAITS = { human: 'on you', coordinator: 'on the coordinator', tasks: 'on other tasks', agent: 'by an agent' };
+  const whoOfSeg = (g) => (g.who ? ` ${g.state === 'review' && g.who === 'human' ? 'by you' : WHO_WAITS[g.who]}` : '');
+  const ENDS = { done: 'done', failed: 'failed', cancelled: 'cancelled' };
+  const TICKS = [60e3, 5 * 60e3, 15 * 60e3, 30 * 60e3, 3600e3, 3 * 3600e3, 6 * 3600e3, 12 * 3600e3, 86400e3, 2 * 86400e3, 7 * 86400e3, 14 * 86400e3, 30 * 86400e3];
+  const hm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const at = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  function lanesOf(p) {
+    const L = lanes(p);
+    const leaves = Object.values(L.rows).filter((x) => !x.group);
+    if (!leaves.length) return [el('div', { class: 'px-empty' }, 'No tasks yet.')];
+    // the time shown: the whole plan, or its last stretch (what is before it is cut at its edge)
+    const t0 = RANGE_MS[S.range] ? Math.max(L.start, L.end - RANGE_MS[S.range]) : L.start;
+    const len = Math.max(L.end - t0, 60e3);
+    const cl = (t) => Math.max(t0, t);
+    const x = (t) => `${(((cl(t) - t0) / len) * 100).toFixed(3)}%`;
+    const w = (a, b) => `max(2px, ${(((b - cl(a)) / len) * 100).toFixed(3)}%)`;
+    const shown = (a, b) => b >= t0;
+    const go = (id) => {
+      pickRow(`t-${id}`);
+      body.querySelector(`[data-key="t-${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+    };
+    const out = [];
+    // where the time went: the plan's task time per state, and the tasks that took longest in each
+    const T = L.totals;
+    const parts = [
+      ['working', 'at work', T.working],
+      ['blocked human', 'blocked on you', T['blocked-human']],
+      ['review human', 'in review by you', T['review-human']],
+      ['blocked', 'blocked on the coordinator', T['blocked-coordinator']],
+      ['blocked tasks', 'blocked on other tasks', T['blocked-tasks']],
+      ['review', 'in review by an agent', T['review-agent']],
+    ].filter((q) => q[2] > 0);
+    const all = parts.reduce((n, q) => n + q[2], 0) || 1;
+    const top = (k, label, title) =>
+      el('div', { class: 'px-ltop' }, el('h4', { title }, label),
+        L.top[k].length ? L.top[k].map((q) => el('a', { class: 'px-ltr', title: p.tasks[q.id].title, onclick: () => go(q.id) }, el('span', { class: 'mono id' }, q.id), el('span', { class: 'tt' }, p.tasks[q.id].title), el('span', { class: 'du' }, span(q.ms), L.rows[q.id].stats.started || k !== 'waiting' ? '' : ' …'))) : el('div', { class: 'dim' }, 'none'));
+    out.push(el('div', { class: 'px-lsum' },
+      el('div', { class: 'px-day px-sect' }, 'Where the time went ', el('span', { class: 'n' }, `the whole plan: ${span(L.end - L.start)} ${L.open ? 'so far' : 'in all'} · the tasks’ time added up, once started`)),
+      el('div', { class: 'px-lbar' }, parts.map(([c, label, v]) => el('span', { class: `sg ${c}`, style: { width: `${(v / all) * 100}%` }, title: `${label}: ${span(v)} (${Math.round((v / all) * 100)}%)` }))),
+      el('div', { class: 'px-lleg' }, parts.map(([c, label, v]) => el('span', {}, el('i', { class: `sg ${c}` }), `${label} `, el('b', {}, span(v)))), T.waiting ? el('span', { title: 'from added to first started (those not started yet: until now), not in the bar' }, el('i', { class: 'sg waiting' }), 'and waiting to start ', el('b', {}, span(T.waiting))) : '', T.quiet ? el('span', { title: `at work with nothing written to the plan for ${span(QUIET)} or more` }, el('i', { class: 'qt' }), 'of it quiet ', el('b', {}, span(T.quiet))) : ''),
+      el('div', { class: 'px-ltops' },
+        top('working', 'Longest at work', 'time in progress, all its stretches added up'),
+        top('blocked', 'Longest blocked', 'waiting on you, the coordinator or other tasks'),
+        top('review', 'Longest in review', 'handed in, until accepted or sent back'),
+        top('quiet', 'Longest quiet at work', 'in progress with nothing written to the plan (progress, steps, notes, artifacts): its agent may have worked in its terminal'),
+        top('waiting', 'Longest waiting to start', 'from added to first started (…: still waiting)'))));
+    // the time axis: about six ticks
+    const step = TICKS.find((s) => len / s <= 7) ?? TICKS[TICKS.length - 1];
+    const ticks = [];
+    for (let t = Math.ceil(t0 / step) * step; t <= L.end; t += step) ticks.push(t);
+    const days = len > 20 * 3600e3;
+    out.push(el('div', { class: 'px-lane px-laxis' }, el('div', { class: 'lb dim' }, `${at(t0)} → ${L.open ? 'now' : at(L.end)}`), el('div', { class: 'tr' }, ticks.map((t) => el('span', { class: 'tk', style: { left: x(t) } }, days ? at(t) : hm(t))))));
+    const nowLine = L.open ? el('span', { class: 'now', style: { left: '100%' }, title: 'now' }) : '';
+    for (const id of p.order) {
+      const r = L.rows[id];
+      if (!r) continue;
+      const t = p.tasks[id];
+      const lb = el('div', { class: 'lb', style: { paddingLeft: `${4 + t.depth * 14}px` } }, el('span', { class: 'mono id' }, id), ' ', el('span', { class: 'tt' }, t.title));
+      if (r.group) {
+        out.push(el('div', { class: 'px-lane group', 'data-key': `t-${id}`, 'data-pick': id, onclick: () => pickRow(`t-${id}`) }, lb, el('div', { class: 'tr' }, shown(r.from, r.to) && el('span', { class: 'gs', style: { left: x(r.from), width: w(r.from, r.to) }, title: `${id}: ${at(r.from)} → ${r.open ? 'now' : at(r.to)} · ${span(r.to - r.from)}` }), nowLine)));
+        continue;
+      }
+      const s = r.stats;
+      const tip = [`${id} ${t.title}`, s.lead != null ? `${span(s.lead)} from added to ${ENDS[r.end.state]}` : '', s.working ? `${span(s.working)} at work` : '', s.blocked ? `${span(s.blocked)} blocked` : '', s.review ? `${span(s.review)} in review` : '', s.quiet ? `longest quiet ${span(s.quiet)}` : ''].filter(Boolean).join('\n');
+      out.push(el('div', { class: 'px-lane', 'data-key': `t-${id}`, 'data-pick': id, title: tip, onclick: () => pickRow(`t-${id}`) },
+        lb,
+        el('div', { class: 'tr' },
+          r.segs.filter((g) => shown(g.from, g.to)).map((g) => el('span', { class: `sg ${g.state}${g.who ? ` ${g.who}` : ''}${g.open ? ' open' : ''}`, style: { left: x(g.from), width: w(g.from, g.to) }, title: `${LANE[g.state]}${whoOfSeg(g)}\n${at(g.from)} → ${g.open ? 'now' : at(g.to)} · ${span(g.to - g.from)}${g.by ? `\nby ${who(g.by, g.person)}` : ''}` })),
+          r.quiet.filter((q) => shown(q.from, q.to)).map((q) => el('span', { class: 'qt', style: { left: x(q.from), width: w(q.from, q.to) }, title: `quiet: nothing written to the plan for ${span(q.to - q.from)}${q.open ? ', until now' : ''}\n${at(q.from)} → ${q.open ? 'now' : at(q.to)}` })),
+          r.activity.filter((a) => a >= t0).map((a) => el('span', { class: 'dt', style: { left: x(a) } })),
+          r.moves.filter((m) => m.at >= t0).map((m) => el('span', { class: `mv ${m.type}`, style: { left: x(m.at) }, title: m.type === 'held' ? `${m.from && m.to ? `taken from ${who(m.from)} by ${who(m.to)}` : m.to ? `held by ${who(m.to)}` : `let go by ${who(m.from)}`} · ${at(m.at)}` : `assigned to ${m.to ? who(m.to) : 'nobody'} · ${at(m.at)}` }, m.type === 'held' ? '↷' : '›')),
+          r.end && r.end.at >= t0 ? el('span', { class: `em ${r.end.state}`, style: { left: x(r.end.at) }, title: `${ENDS[r.end.state]} · ${at(r.end.at)}${r.end.by ? ` by ${who(r.end.by, r.end.person)}` : ''}` }) : '',
+          nowLine)));
+    }
+    out.push(el('div', { class: 'px-meta px-hint' }, 'Each bar: waiting to start, at work, blocked, in review; hatched: quiet at work (nothing written to the plan), dots: progress, steps, notes, artifacts; ↷ changed hands. Hover for times. j k to move, a lane opens its task.'));
+    return out;
+  }
+  // ---- a lane's page, in the details: its numbers first (each with its rank in the plan), its stretches, then the task in brief
+  const ORD = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+  function showLane(id, { replace = false } = {}) {
+    S.shownTask = id;
+    markShown();
+    const key = S.sel;
+    atf.openPage(key, { id: `lane-${id}`, task: id, title: 'Its time', replace: replace || undefined, render: (host) => lanePage(host, key, id) });
+  }
+  function lanePage(host, key, id) {
+    const p = S.sel === key ? S.doc?.plan : null;
+    const t = p?.tasks[id];
+    if (!t) return void host.replaceChildren(el('div', { class: 'px-lp' }, el('p', { class: 'dim' }, 'Open the plan in Plans to see this again.')));
+    const L = lanes(p);
+    const r = L.rows[id];
+    const leaves = Object.values(L.rows).filter((x) => !x.group);
+    const kids = r?.group ? leaves.filter((x) => { for (let y = p.tasks[x.id].parent; y; y = p.tasks[y]?.parent) if (y === id) return true; return false; }) : [];
+    const add = (f) => kids.reduce((n, k) => n + f(k.stats), 0);
+    const s = !r ? null : r.group ? { working: add((x) => x.working), blocked: add((x) => x.blocked), review: add((x) => x.review), waiting: add((x) => x.waiting), quiet: Math.max(0, ...kids.map((k) => k.stats.quiet)), quietAll: add((x) => x.quietAll), writes: add((x) => x.writes), sentBack: add((x) => x.sentBack), age: r.to - r.from, blockedOn: { human: add((x) => x.blockedOn.human), coordinator: add((x) => x.blockedOn.coordinator), tasks: add((x) => x.blockedOn.tasks) } } : r.stats;
+    // its rank among the plan's tasks (longest first), where it has some
+    const rank = (f, v) => {
+      if (r?.group || !v) return '';
+      const n = leaves.filter((x) => f(x.stats) > v).length + 1;
+      return `${ORD(n)} longest of ${leaves.length}`;
+    };
+    const tile = (label, v, sub, cls = '', tip = '') => el('div', { class: `px-lt ${cls}`, title: tip || null }, el('div', { class: 'lab' }, label), el('div', { class: 'val' }, v && v !== '0 s' ? v : '—'), sub ? el('div', { class: 'sub' }, sub) : '');
+    const ended = r?.end;
+    const out = [];
+    out.push(el('div', { class: 'px-lp-h' }, el('span', { class: 'mono id' }, id), ' ', el('b', {}, t.title), ' ', el('span', { class: `st ${t.status}` }, STATE[t.status] ?? t.status)));
+    const by = [t.holder ? `held by ${who(t.holder)}` : '', t.assignee ? `assigned to ${who(t.assignee, t.owner_person)}` : '', t.deps.length ? `after ${t.deps.join(', ')}` : ''].filter(Boolean).join(' · ');
+    if (by || r) out.push(el('div', { class: 'px-lp-m dim' }, [by, r ? `${when(new Date(r.from).toISOString())} → ${ended ? `${STATE[ended.state]} ${when(new Date(ended.at).toISOString())}` : r.group ? (r.open ? 'now' : when(new Date(r.to).toISOString())) : 'now'}` : ''].filter(Boolean).join(' · ')));
+    if (!r) out.push(el('p', { class: 'dim' }, 'No times recorded for it.'));
+    else {
+      const bo = s.blockedOn;
+      out.push(el('div', { class: 'px-lts' },
+        tile(r.group ? 'Span' : ended ? 'Lead time' : 'Age', span(s.age), r.group ? `${kids.length} tasks, first added to ${r.open ? 'now' : 'last finished'}` : ended ? `added to ${STATE[ended.state]}` : 'added to now, not finished', 'lead', 'from added to finished'),
+        r.group ? '' : tile('Cycle time', span(s.cycle), s.cycle != null ? 'first started to finished' : s.started ? 'started, not finished' : 'not started', 'cycle'),
+        tile('At work', span(s.working), [r.group ? '' : rank((x) => x.working, s.working), !r.group && s.stretches > 1 ? `in ${s.stretches} stretches` : ''].filter(Boolean).join(' · '), 'working'),
+        tile('Blocked', span(s.blocked), [rank((x) => x.blocked, s.blocked), [bo.human ? `on you ${span(bo.human)}` : '', bo.coordinator ? `on the coordinator ${span(bo.coordinator)}` : '', bo.tasks ? `on other tasks ${span(bo.tasks)}` : ''].filter(Boolean).join(', ')].filter(Boolean).join(' · '), 'blocked'),
+        tile('In review', span(s.review), [rank((x) => x.review, s.review), s.sentBack ? `sent back ${s.sentBack}×` : ''].filter(Boolean).join(' · '), 'review'),
+        tile('Waiting to start', span(s.waiting), [rank((x) => x.waiting, s.waiting), r.group || s.started ? '' : 'still waiting'].filter(Boolean).join(' · '), 'waiting'),
+        tile('Quiet at work', span(s.quiet), [s.quiet ? 'the longest' : '', s.quietAll > s.quiet ? `${span(s.quietAll)} in all` : '', rank((x) => x.quiet, s.quiet)].filter(Boolean).join(' · '), 'quiet', `in progress with nothing written to the plan for ${span(QUIET)} or more: its agent may have worked in its terminal`),
+        tile('Written to the plan', String(s.writes), 'progress, steps, notes, artifacts', 'writes'),
+        r.group ? '' : tile('Changed hands', String(r.moves.length), r.moves.length ? r.moves.map((m) => (m.type === 'held' ? `${m.from ? `${who(m.from)} → ` : ''}${m.to ? who(m.to) : 'nobody'}` : `→ ${m.to ? who(m.to) : 'nobody'}`)).join(', ') : '', 'moves')));
+      // where its own time went, on its own scale
+      if (!r.group && r.segs.length) {
+        const a = r.from;
+        const len = Math.max((ended?.at ?? r.segs.at(-1).to) - a, 1);
+        out.push(el('div', { class: 'px-lp-bar' }, r.segs.map((g) => el('span', { class: `sg ${g.state}${g.who ? ` ${g.who}` : ''}`, style: { left: `${((g.from - a) / len) * 100}%`, width: `max(2px, ${((g.to - g.from) / len) * 100}%)` }, title: `${LANE[g.state]}${whoOfSeg(g)} · ${span(g.to - g.from)}` })), r.quiet.map((q) => el('span', { class: 'qt', style: { left: `${((q.from - a) / len) * 100}%`, width: `${((q.to - q.from) / len) * 100}%` } }))));
+        out.push(el('h3', { class: 'px-lp-s' }, 'Its stretches'));
+        out.push(el('table', { class: 'px-lp-t' }, el('tbody', {}, r.segs.map((g) => el('tr', {}, el('td', {}, el('i', { class: `sg ${g.state}${g.who ? ` ${g.who}` : ''}` }), LANE[g.state], whoOfSeg(g)), el('td', { class: 'dim' }, at(g.from)), el('td', { class: 'num' }, span(g.to - g.from), g.open ? ' …' : ''), el('td', { class: 'dim' }, g.by ? who(g.by, g.person) : ''))))));
+      }
+      if (r.group) {
+        out.push(el('h3', { class: 'px-lp-s' }, 'Its tasks'));
+        out.push(el('table', { class: 'px-lp-t' }, el('thead', {}, el('tr', {}, el('th', {}, ''), el('th', { class: 'num' }, 'at work'), el('th', { class: 'num' }, 'blocked'), el('th', { class: 'num' }, 'review'), el('th', { class: 'num' }, 'lead'))),
+          el('tbody', {}, kids.map((k) => el('tr', { class: 'go', onclick: () => pickRow(`t-${k.id}`) }, el('td', {}, el('span', { class: 'mono id' }, k.id), ' ', p.tasks[k.id].title), el('td', { class: 'num' }, k.stats.working ? span(k.stats.working) : '—'), el('td', { class: 'num' }, k.stats.blocked ? span(k.stats.blocked) : '—'), el('td', { class: 'num' }, k.stats.review ? span(k.stats.review) : '—'), el('td', { class: 'num' }, span(k.stats.lead ?? k.stats.age), k.end ? '' : ' …'))))));
+      }
+    }
+    // the task in brief: the whole of it one click away
+    const desc = (t.description || '').replace(/\s+/g, ' ').trim();
+    out.push(el('h3', { class: 'px-lp-s' }, 'The task'));
+    out.push(el('div', { class: 'px-lp-brief' }, desc ? el('p', {}, desc.length > 280 ? `${desc.slice(0, 280)}…` : desc) : el('p', { class: 'dim' }, 'No description.'),
+      t.acceptance.length ? el('p', { class: 'dim' }, `${t.acceptance.length} criteria to be done`) : '',
+      el('a', { onclick: () => atf.openTask(key, id, { replace: false }) }, 'The whole task →')));
+    host.replaceChildren(el('div', { class: 'px-lp' }, out));
+  }
   // ---- the Search: everything in the plan (server.mjs find), by source; a hit opens at its place
   const TYPE = (t) => String(t).replace(/^(task|plan|question)\./, '').replace(/_/g, ' ');
   // What is shown stays until the next answer is there (no blank “searching…” between two keys),
@@ -656,7 +807,8 @@ export default function mount(host, atf) {
       const line = Number(row.dataset.line) || 0;
       const text = row.querySelector('.tx')?.textContent ?? '';
       atf.openFile(S.sel, row.dataset.file, { replace, find: { terms: terms(S.q2), line, text: line ? text : '' } });
-    } else if (id) inspect(id, { replace });
+    } else if (id && S.mode === 'lanes' && atf.openPage) showLane(id, { replace });
+    else if (id) inspect(id, { replace });
     else if (S.sel) atf.openPlan(S.sel, { replace: true });
   }
   /** The cursor `d` rows down (up: negative); `first`: to the first row. */
@@ -687,6 +839,8 @@ export default function mount(host, atf) {
   async function loadIndex() {
     try {
       const { rows } = await atf.fetch('index');
+      // muted in the cockpit (yours, this browser): counted as there, only what is addressed to you by name
+      for (const r of rows) if ((r.muted = !!atf.muted?.(r.key))) r.forYou = r.forYouNamed;
       S.rows = rows;
       S.error = null;
     } catch (e) {
@@ -716,6 +870,7 @@ export default function mount(host, atf) {
   atf.key('h', 'Plans: fold the part at the cursor (or the one it is in)', () => foldAtCursor(false));
   atf.key('e', 'Plans: unfold or fold every part', () => S.doc && foldAll(S.unfold.size === 0));
   atf.key('t', 'Plans: Overview or Timeline', () => setMode(S.mode === 'tree' ? 'time' : 'tree'));
+  atf.key('w', 'Plans: Lanes, where the time went', () => setMode(S.mode === 'lanes' ? 'tree' : 'lanes'));
   atf.key('/', 'Plans: search everything in this plan', () => (setMode('find'), q2.focus(), q2.select()));
   atf.key('i', 'Plans: filter the list of plans', () => (S.side || toggleSide(), filter.focus(), filter.select()));
   atf.key('J', 'Plans: the next plan', () => move(1));

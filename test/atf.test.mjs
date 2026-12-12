@@ -602,6 +602,7 @@ test('tasks for the human: theirs to do, apart from what needs them now; a misfi
   run(['block', 'T1', '-m', 'please tell the payments team about the rounding bug'], w);
   run(['block', 'T1', '--for', 'human', '-m', 'please tell the payments team about the rounding bug']);
   assert.ok(run(['inbox', '--for', 'human']).some((i) => i.task === 'T1' && i.kind === 'question'));
+  assert.deepEqual(run(['show', 'T1']).history.filter((x) => x.to === 'blocked').map((x) => x.blocked), ['coordinator', 'human'], 'whom each wait was on (the Lanes)');
 
   // the coordinator reorganizes: a task for the human, the question becomes a wait on it
   const t3 = run(['add', 'Tell the payments team about the rounding bug', '--assign', 'human', '--desc', 'they own the ledger; ask them to check last week\'s refunds']).task;
@@ -6434,6 +6435,8 @@ test('Plans workspace: the index row, the plan as the workspace reads it, outcom
   assert.equal(row.key, '/r/.atf#p1');
   assert.deepEqual([row.open, row.done, row.working, row.total, row.forYou, row.seq], [true, 1, 1, 3, 2, 30]);
   assert.equal(P.indexRow({ ...st, status: 'completed' }, { root: '/r', project: 'shop' }).open, false, 'completed: closed');
+  const away = P.indexRow(st, { root: '/r', project: 'shop', forYou: 2, forYouNamed: 1, away: { at: '2026-12-12T10:00:00Z', freed: 10, dirs: [] } });
+  assert.deepEqual([away.open, away.away, away.forYouNamed], [false, { at: '2026-12-12T10:00:00Z', freed: 10 }, 1], 'put away: with the closed ones; what a muted plan counts');
 
   const d = P.docPlan(st);
   assert.deepEqual(d.notes.map((x) => x.kind), ['decision', 'checkpoint'], 'seen notes are not the plan’s');
@@ -6572,4 +6575,44 @@ test('Plans workspace: a part’s stats, the state filter, the timeline and the 
   assert.deepEqual(P.logHits(log, P.terms('"redis cluster"')).events.map((e) => e.seq), [2], 'a phrase over the words, not the JSON (a line break escaped there)');
   assert.deepEqual(P.logHits(log, P.terms('redis'), { max: 1 }), { events: [P.logHits(log, P.terms('redis')).events[0]], total: 2 });
   assert.deepEqual(P.logHits(log, []), { events: [], total: 0 });
+});
+
+test('Plans workspace: the Lanes, where the time went', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const H = 3600e3;
+  const T = (h) => new Date(Date.UTC(2026, 11, 1) + h * H).toISOString();
+  const task = (id, x) => ({ id, title: id, status: 'todo', parent: null, children: [], depth: 0, reviewer: null, history: [], activity: [], moves: [], created_at: T(0), ...x });
+  const st = (seq, h, from, to, more = {}) => ({ seq, ts: T(h), actor: 'w', from, to, message: null, ...more });
+  const doc = {
+    status: 'active', created_at: T(0), updated_at: T(9), order: ['P', 'A', 'B', 'C'],
+    tasks: {
+      P: task('P', { children: ['A', 'B'] }),
+      // A: waits 1 h, works 1-3 (nothing written 1-2.5: quiet 1.5 h), blocked on you 3-5, works 5-6, in review by you 6-8, done
+      A: task('A', { parent: 'P', depth: 1, reviewer: 'human', history: [st(1, 1, 'todo', 'in_progress'), st(2, 3, 'in_progress', 'blocked', { blocked: 'human' }), st(3, 5, 'blocked', 'in_progress'), st(4, 6, 'in_progress', 'review'), st(5, 8, 'review', 'done')], activity: [T(2.5), T(5.5)], moves: [{ ts: T(0), type: 'assigned', to: 'w' }, { ts: T(4), type: 'held', to: 'greg@x.io', from: 'lea@x.io' }] }),
+      // B: still at work since 2, nothing written: quiet until now (10)
+      B: task('B', { parent: 'P', depth: 1, history: [st(6, 2, 'todo', 'in_progress')] }),
+      // C: never started
+      C: task('C', { created_at: T(4) }),
+    },
+  };
+  const L = P.lanes(doc, Date.parse(T(10)));
+  const A = L.rows.A;
+  assert.deepEqual(A.segs.map((g) => [g.state, g.who, (g.to - g.from) / H]), [['waiting', null, 1], ['working', null, 2], ['blocked', 'human', 2], ['working', null, 1], ['review', 'human', 2]]);
+  assert.deepEqual(A.end && [A.end.state, (A.end.at - A.from) / H], ['done', 8], 'ends where it was done');
+  assert.deepEqual(A.quiet.map((q) => [(q.from - A.from) / H, (q.to - q.from) / H]), [[1, 1.5]], 'quiet: at work, nothing written for more than 30 min');
+  assert.deepEqual({ w: A.stats.working / H, b: A.stats.blocked / H, r: A.stats.review / H, wait: A.stats.waiting / H, lead: A.stats.lead / H, cycle: A.stats.cycle / H }, { w: 3, b: 2, r: 2, wait: 1, lead: 8, cycle: 7 });
+  assert.deepEqual(A.moves.map((m) => m.type), ['held'], 'changes of hands, not its first assignee');
+  const B = L.rows.B;
+  assert.ok(B.segs.at(-1).open && B.quiet.at(-1).open && (B.quiet.at(-1).to - B.quiet.at(-1).from) / H === 8, 'still at work: open to now, quiet to now');
+  assert.equal(L.rows.C.stats.started, false);
+  assert.equal(L.rows.C.stats.waiting / H, 6, 'not started: waiting until now');
+  assert.deepEqual([L.rows.P.group, (L.rows.P.to - L.rows.P.from) / H], [true, 10], 'a part spans its tasks');
+  assert.deepEqual(L.top.working.map((x) => [x.id, x.ms / H]), [['B', 8], ['A', 3]], 'longest at work first');
+  assert.deepEqual(L.top.waiting.map((x) => x.id), ['C', 'B', 'A']);
+  assert.equal(L.totals['blocked-human'] / H, 2);
+  assert.equal(L.totals['review-human'] / H, 2);
+  // a closed plan ends when it was last written to, not now
+  assert.equal(P.lanes({ ...doc, status: 'completed' }, Date.parse(T(50))).end, Date.parse(T(9)));
+  assert.equal(P.span(3 * H + 5 * 60e3), '3 h 05');
+  assert.equal(P.span(50 * H), '2 d 2 h');
 });

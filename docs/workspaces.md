@@ -75,6 +75,7 @@ you) stays the cockpit's: your workspace links to it.
 | `title` | | the tab's name (up to 40 characters; default: the folder's name) |
 | `icon` | | one character or emoji for the tab (default `▣`) |
 | `version` | | yours, shown in Settings |
+| `order` | | where its tab goes: lower first (default 100; the same: built-in ones first, then by folder name). Plans has 10: right after the Cockpit |
 | `search` | | `true`: `client.mjs` exports `search(atf, q)` (see [Adding to the search](#adding-to-the-search)) |
 | `settings` | | its own settings (see [Settings of its own](#settings-of-its-own)) |
 | `terminals` | | `true`: it shows terminals itself (Shells): the frame's terminal panel is not there in it (no rail button, `ctrl+\`` does nothing), and `client.mjs`'s export `showTerminal(atf, id)` shows what the frame would show in the panel (a coordinator's terminal from Needs you, `g`, the search) (see [Terminals in your area](#terminals-in-your-area)) |
@@ -151,7 +152,9 @@ vi keys: with `[web] vi_mode` on, your textareas and text inputs get vi keys too
 | `atf.inspector(el)` | the details **docked** in `el`, a column of yours (give it a size), while your workspace is shown: no sliding in, as wide as `el`; `null`: they slide in again (call it when your column has no room). Plans docks them beside its document |
 | `atf.details()` | what the details show: `{plan: key, task, kind}` or null; `atf.on('details', fn)`: `fn(that)` when it changes (mark the row shown) |
 | `atf.openFile(key, path, {find, replace})`, `atf.openDiff(key, task, file)` | a file, or what a task changed, in the details; `find: {terms, line, text}`: at a search's hit (scrolled to it once, its terms marked) |
+| `atf.openPage(key, {id, title, task?, render, replace?})`, `atf.refreshPage()` | a page of your own about a plan (or one of its tasks) in the details: `render(el)` fills `el`, again on each refresh of the details and on `refreshPage()` (your data changed); `title` its crumb (and, with a `task`, its tab before the task's Task, Live, Changes); one page in place of another, not a step each. Plans shows a lane's numbers with it. After a reload it asks to be opened again |
 | `atf.openNeed(key, {question \| conflict \| taken})` | a plan question (`Q2`), conflict (`C1`) or task taken from you (`T4`) in the details as Needs you opens it, with its actions (Answer, Take it, Drop, Settled, Seen); the whole plan's too (another person's, nobody's). `false`: no such item open |
+| `atf.muted(key)` | whether you muted that shared plan (the cockpit's 🔕, this browser): then only what is addressed to you by name counts as yours |
 | `atf.who(key, id, person, team)`, `atf.sharedChip(key, team)` | a person, agent or `human` named as the cockpit names them (a shared plan: `human` is the writer's person, `person` says whose; another's agent `lea/…`); a shared plan's ⇄ chip (who is on it, its sync on hover; null when private). `team`: the plan's people from `atf.team` on the server, for a plan the page does not hold (a closed one) |
 | `atf.act(key, task, action, message)` | the human's actions, as the cockpit's buttons (`approve`, `request_changes`, `answer`, `note`, …) |
 | `atf.askCoordinator(text, {plan}?)` | types `text` into the coordinator of the plan in view (see `atf.context`), or of `plan` (a key: one the user picked), and shows its terminal, so its answer is seen. `true` if sent |

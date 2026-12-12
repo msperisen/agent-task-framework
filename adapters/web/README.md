@@ -240,7 +240,7 @@ leave it in each.
   Done; a shared plan also Mine / Nobody's, each task saying who holds it, people named as
   everywhere in the cockpit, and above its tasks a Team section: open plan questions,
   conflicts, your tasks taken over, each opening as in Needs you), or the **Timeline** (`t`): what happened by day, newest first (started, handed in,
-  done with its words, decisions, questions, commits), or **Search** (`/`): everything in
+  done with its words, decisions, questions, commits), or the **Lanes** (`w`): where the time went, each task's time waiting to start, at work, blocked (on whom), in review and quiet at work on a time axis, with the longest of each above (the whole plan or its last 7 days, 24 h, 3 h), or **Search** (`/`): everything in
   the plan, full text: its log (every event), its documents, the files its agents wrote,
   its scratch folder and its runs' output, by source with counts; every word in a file or
   an event, any case, `"quotes"` for a phrase; a hit opens on the right at its line, the

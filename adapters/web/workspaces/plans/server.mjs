@@ -7,6 +7,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { driverInbox, conflictSaid } from '../../../../src/core.mjs';
 import { planDir } from '../../../../src/store.mjs';
+import { awayOf } from '../../../../src/away.mjs';
 import { currentPerson, itemForMe } from '../../../../src/person.mjs';
 import { indexRow, docPlan, terms, wordsOf, sourceOf, runOf, fileMatches, lineHits, logHits, SOURCES } from './plan.mjs';
 
@@ -108,8 +109,12 @@ export default function routes(atf) {
         for (const st of atf.plans(pr.root)) {
           // yours as in Needs you: `human` on a shared plan is the writer's person (another's, not yours)
           const me = currentPerson(pr.root);
-          const forYou = st.status === 'active' ? driverInbox(st).filter((i) => itemForMe(i, me)).length : 0;
-          rows.push(indexRow(st, { root: pr.root, project: pr.name, forYou }));
+          // put away on this devpod (src/away.mjs): read-only, nothing of it waits for you
+          const away = awayOf(pr.root, st.id);
+          const mine = st.status === 'active' && !away ? driverInbox(st).filter((i) => itemForMe(i, me)) : [];
+          // what is addressed to you by name: what a muted plan still counts (public/app.js byName)
+          const named = mine.filter((i) => String(i.for ?? '').includes('@') || i.kind === 'your-review' || i.kind === 'conflict').length;
+          rows.push(indexRow(st, { root: pr.root, project: pr.name, forYou: mine.length, forYouNamed: named, away }));
         }
       return { rows };
     },

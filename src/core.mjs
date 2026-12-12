@@ -441,7 +441,7 @@ function foldInto(plan, events) {
         t.blocked_person = t.blocked_for === 'human' ? (ev.actor?.person ?? null) : null; // whose human: the asker's person
         // the coordinator's view on a question it escalates to the human (§13.4)
         t.recommend = d.status === 'blocked' && d.recommend ? d.recommend : null;
-        t.history.push({ ...entry, type: 'status', from, to: d.status, message: d.message ?? null, ...(d.changes ? { changes: true } : {}) });
+        t.history.push({ ...entry, type: 'status', from, to: d.status, message: d.message ?? null, ...(d.changes ? { changes: true } : {}), ...(d.status === 'blocked' ? { blocked: t.blocked_on.length ? 'tasks' : t.blocked_for } : {}) });
         // "request changes": back to the owner with feedback (status todo, data.changes)
         if (d.changes) {
           t.feedback.push({ round: t.feedback.length + 1, ...entry, message: d.message ?? '' });
