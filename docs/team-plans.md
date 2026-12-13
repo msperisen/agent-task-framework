@@ -482,6 +482,13 @@ there); `atf backup restore <plan> | --all [--dir <folder>]` brings them back as
 plans, in the folder or a new project in your projects folder, as joining a shared plan
 does (`syncShared` into an empty log: events and documents). Refused when it is here
 already, and for an agent. Task directories come back with `atf workspace <task>`.
+Put away and Continue (2026-12-13, src/away.mjs): a plan comes back from its home, a shared
+plan's remote or a private plan's backup (`openBackup`: on, the key here, not left out). A
+backed-up plan is backed up first, then put away as a shared one (its documents go, its log
+stays, read-only); refused while a change or a document is not backed up yet (the backup
+out of reach, say). Continue fetches the documents back; with backing up off or no key here
+it says so and the plan stays put away. The stub says `backedUp`; atf-web and the command
+line say where the documents are.
 
 **Order:** the private tables and functions, and keys (on, passphrase, unlocking on a new
 devpod); the encrypting remote, and a private plan synced through it as a shared plan is

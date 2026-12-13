@@ -5022,6 +5022,54 @@ test('restoring backed-up plans on a new devpod: listed by title after the passp
   fs.rmSync(b, { recursive: true, force: true });
 });
 
+test('a backed-up private plan is put away as a shared one: its documents go, Continue fetches them back; refused while something is only here', async () => {
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '') => {
+    const r = spawnSync('node', [ATF, ...args, '--json'], { cwd: a.dir, env: human, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  const docs = path.join(rootA, 'plans', plan, 'docs');
+  fs.mkdirSync(docs, { recursive: true });
+  fs.writeFileSync(path.join(docs, 'design.md'), 'late after 30 days\n');
+  // not backed up: as before, only its task directories would go
+  assert.equal(atf(['plan', 'away', plan]).backedUp, false);
+  assert.equal(atf(['backup', 'on', '--to', `dir:${remote}`], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  // the backup out of reach, something only here: refused
+  fs.renameSync(remote, `${remote}.gone`);
+  const no = atf(['plan', 'away', plan, '--yes']);
+  assert.notEqual(no.code, 0);
+  assert.match(no.blockers.join(' '), /not backed up yet \(not reachable/);
+  assert.ok(fs.existsSync(path.join(docs, 'design.md')), 'nothing removed');
+  fs.renameSync(`${remote}.gone`, remote);
+  // reachable: backed up first, then put away, its documents too
+  const r = atf(['plan', 'away', plan, '--yes']);
+  assert.deepEqual([r.code, r.done, r.backedUp, r.blockers], [0, true, true, []]);
+  assert.ok(!fs.existsSync(docs), 'its documents went');
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'events.jsonl')), 'its log stays: read-only');
+  assert.equal(atf(['add', 'While away', '--plan', plan]).code, 1, 'read-only');
+  // continue: the documents back from the backup
+  const c = atf(['plan', 'continue', plan]);
+  assert.equal(c.code, 0);
+  assert.equal(fs.readFileSync(path.join(docs, 'design.md'), 'utf8'), 'late after 30 days\n');
+  // put away again, then backing up off: continuing says where its documents are
+  assert.equal(atf(['plan', 'away', plan, '--yes']).done, true);
+  atf(['backup', 'off']);
+  assert.match(atf(['plan', 'continue', plan]).err, /in its backup: atf backup on/);
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'away.json')), 'still put away');
+  atf(['backup', 'on']);
+  assert.equal(atf(['plan', 'continue', plan]).code, 0);
+  assert.ok(fs.existsSync(path.join(docs, 'design.md')));
+  fs.rmSync(a.dir, { recursive: true, force: true });
+});
+
 test('Postgres: backups are in tables nobody may read; only the functions reach them, each person their own', async (t) => {
   const { startPg } = await import('./pg-server.mjs');
   const pg = await startPg();

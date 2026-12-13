@@ -410,3 +410,17 @@ export async function restorePlan(target, key, { id, title = null, dir = null, c
   if (current) setCurrentPlan(root, id);
   return { root, dir: folder, id, title: title ?? id, events: r.fetched ?? null };
 }
+
+/**
+ * Plan `id`'s backup to sync with now ({remote, close}), or null: backing up is on, the key
+ * here, the plan private and not left out (put away or not: Put away and Continue use it,
+ * src/away.mjs).
+ */
+export async function openBackup(root, id) {
+  if (!backupOn() || leftOut(root, id) || fs.existsSync(path.join(root, 'plans', id, 'remote.json'))) return null;
+  const to = backupSettings().to || 'postgres';
+  const key = keyHere(to);
+  if (!key) return null;
+  const target = await backupTarget(to, { person: keyPerson(to) });
+  return { remote: backupRemote(target, key), close: () => target.close() };
+}

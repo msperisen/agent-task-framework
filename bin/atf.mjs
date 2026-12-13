@@ -1757,7 +1757,7 @@ const commands = {
         const L = [
           `${r.done ? green('✓ put away') : r.blockers.length ? red('✗ stays') : yellow('· put away')} ${bold(planId)} ${dim(r.title ?? '')}`,
           ...r.dirs.map((x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${humanSize(x.size)}${x.kept.length ? ` · kept aside: ${x.kept.map((k) => k.path).join(', ')}` : ''}`)}`),
-          ...(r.shared ? [dim(`  its documents (in the database, fetched again on continue) · ${humanSize(r.copy ?? 0)}`)] : []),
+          ...(r.shared || r.backedUp ? [dim(`  its documents (${r.shared ? 'in the database' : 'in your backup'}, fetched again on continue) · ${humanSize(r.copy ?? 0)}`)] : []),
           dim('  read-only until continued (atf plan show still works)'),
           ...(r.scratch ? [dim(`  scratch kept (only this devpod has it) · ${humanSize(r.scratch)}`)] : []),
           ...r.blockers.map((b) => red(`  ${b}`)),
@@ -1794,7 +1794,7 @@ const commands = {
       return out(
         plans,
         plans
-          .map((p) => (p.away ? dim(`  ${p.id} ${p.title} · put away ${ago(p.away.at)}${p.away.shared ? ' (shared: fetched again on continue)' : ''} · atf plan continue ${p.id}`) : `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`))
+          .map((p) => (p.away ? dim(`  ${p.id} ${p.title} · put away ${ago(p.away.at)}${p.away.shared ? ' (shared: fetched again on continue)' : p.away.backedUp ? ' (backed up: its documents fetched again on continue)' : ''} · atf plan continue ${p.id}`) : `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`))
           .join('\n') || 'no plans',
       );
     }

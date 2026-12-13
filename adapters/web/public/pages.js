@@ -312,7 +312,7 @@ function planPage(tab, p) {
   out.push(composer(tab));
   if (awayCard) out.push(awayCard);
   if (leaveCard) out.push(leaveCard);
-  if (p.away) out.push(h('div', { class: 'card' }, h('h3', {}, 'Put away on this devpod'), h('p', {}, `As it was ${ago(p.away.at)} ago, read-only: its task directories were removed${p.away.shared ? ', its documents too, and it is not synced meanwhile (what others did shows when you continue)' : ''}. Continue to work on it again: its open tasks’ directories are made again, on their branches.`)));
+  if (p.away) out.push(h('div', { class: 'card' }, h('h3', {}, 'Put away on this devpod'), h('p', {}, `As it was ${ago(p.away.at)} ago, read-only: its task directories were removed${p.away.shared ? ', its documents too, and it is not synced meanwhile (what others did shows when you continue)' : p.away.backedUp ? ', its documents too (they are in your backup, fetched again when you continue)' : ''}. Continue to work on it again: its open tasks’ directories are made again, on their branches.`)));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
     if (it.kind === 'coordinator-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, it.question ? 'answer-question' : 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer', id: it.question }) }), it.question ? btn({ label: 'Drop', run: () => compose(tab, 'drop-question', p, null, 'Drop it: why does it no longer need an answer? (for the coordinator)', { button: 'Drop', id: it.question }) }) : '')));
@@ -549,17 +549,19 @@ function awayView(p) {
   const r = ctx.awayOf?.(p);
   if (!r) return null;
   const cancel = h('button', { class: 'btn', onclick: () => ctx.cancelAway(p) }, 'Cancel');
-  if (r.loading) return h('div', { class: 'card' }, h('h3', {}, 'Put away?'), h('p', { class: 'meta' }, p.st?.shared ? 'syncing it first, then measuring…' : 'measuring…'), cancel);
+  if (r.loading) return h('div', { class: 'card' }, h('h3', {}, 'Put away?'), h('p', { class: 'meta' }, p.st?.shared ? 'syncing it first, then measuring…' : 'backing it up first if it is backed up, then measuring…'), cancel);
   const blocked = (r.blockers ?? []).length > 0;
   const rows = [
     ...(r.dirs ?? []).map((x) => h('div', { class: 'r' }, h('span', { class: `s-${x.status}` }, STATUS_ICON[x.status] ?? ''), h('span', { class: 'm' }, h('b', {}, x.task), ' ', h('span', { class: 'mono' }, x.name), x.kept?.length ? h('span', { class: 'dim' }, ` · kept aside in .atf/kept: ${x.kept.map((k) => k.path).join(', ')}`) : ''), h('span', { class: 'dim' }, size(x.size)))),
-    r.shared ? h('div', { class: 'r' }, h('span', {}, '⇄'), h('span', { class: 'm' }, 'its documents ', h('span', { class: 'dim' }, '(in the database, fetched again on Continue)')), h('span', { class: 'dim' }, size(r.copy ?? 0))) : '',
+    r.shared || r.backedUp ? h('div', { class: 'r' }, h('span', {}, r.shared ? '⇄' : '▣'), h('span', { class: 'm' }, 'its documents ', h('span', { class: 'dim' }, r.shared ? '(in the database, fetched again on Continue)' : '(in your backup, fetched again on Continue)')), h('span', { class: 'dim' }, size(r.copy ?? 0))) : '',
   ];
   return h('div', { class: `card${blocked ? ' fail' : ''}` },
     h('h3', {}, blocked ? 'It cannot be put away yet' : `Put away “${r.title ?? p.id}”?`),
     h('p', {}, r.shared
       ? 'Frees its disk on this devpod: its task directories (open tasks’ too: their work is on their branches) and its documents. You can still look at it, read-only, as it is now; it is not synced until you continue (questions for you wait). Others on the plan see nothing.'
-      : 'Frees its task directories on this devpod (open tasks’ too: their work is on their branches). You can still look at it, read-only, until you continue it.'),
+      : r.backedUp
+        ? 'Frees its disk on this devpod: its task directories (open tasks’ too: their work is on their branches) and its documents (they are in your backup). You can still look at it, read-only, as it is now, until you continue it.'
+        : 'Frees its task directories on this devpod (open tasks’ too: their work is on their branches). You can still look at it, read-only, until you continue it.'),
     rows.some(Boolean) ? h('div', { class: 'rows' }, rows) : h('p', { class: 'meta' }, 'no task directories here'),
     r.scratch ? h('p', { class: 'meta' }, `Its scratch folder stays (${size(r.scratch)}): only this devpod has it.`) : '',
     ...(r.blockers ?? []).map((b) => h('p', { class: 'c-red' }, b)),
