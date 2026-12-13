@@ -539,7 +539,8 @@ async function load(plans = null) {
       let missing = false;
       for (const pr of ov.projects)
         pr.plans = pr.plans.map((p) => {
-          if (p.same) return prev.get(p.key) ?? ((missing = true), p);
+          // unchanged, but its backup said again (it changes without the log: src/backup.mjs)
+          if (p.same) return prev.has(p.key) ? { ...prev.get(p.key), backup: p.backup } : ((missing = true), p);
           if (p.delta == null) return p;
           // the changed tasks, onto the version the page has
           const old = prev.get(p.key);
@@ -3680,6 +3681,13 @@ initPages({
   sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
   awayOf: (p) => S.away.get(p.key) ?? null,
+  // a private plan left out of backing up, or taken in again (src/backup.mjs)
+  backupPlan: async (p, off) => {
+    const r = await api('backup', { action: 'plan', root: p.root, plan: p.id, off }).catch((e) => ({ ok: false, message: e.message }));
+    if (r.ok === false) return toast(r.message, true);
+    toast(off ? `${planTitle(p)} is left out of backing up` : `${planTitle(p)} is backed up again`);
+    await load();
+  },
   leaveOf: (p) => S.leave.get(p.key) ?? null,
   askLeave,
   doLeave,

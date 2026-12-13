@@ -21,6 +21,7 @@ import { docsDir, eventsPath, initRoot, planDir, registerRoot, resolveActor, scr
 import { syncShared } from './docsync.mjs';
 import { currentPerson } from './person.mjs';
 import { projectsDir, slug } from './share.mjs';
+import { pendingOf, syncState } from './sync.mjs';
 
 // scrypt: memory-hard, so guessing a passphrase from the database's copy is slow
 export const KDF = { name: 'scrypt', N: 1 << 15, r: 8, p: 1 };
@@ -423,4 +424,41 @@ export async function openBackup(root, id) {
   if (!key) return null;
   const target = await backupTarget(to, { person: keyPerson(to) });
   return { remote: backupRemote(target, key), close: () => target.close() };
+}
+
+// ---------------------------------------------------------------- what is said about it
+
+/** `ask` for turnOn / newPassphrase from what was given (atf-web's form): each in turn. */
+export const answersOf = (...given) => {
+  const left = given.map((x) => (x == null ? '' : String(x)));
+  return async () => {
+    if (!left.length) throw new Error('a passphrase is missing');
+    return left.shift();
+  };
+};
+
+/** Private plan `id`'s backup: {backedUp, leftOut, at, pending, error, since}; null when shared. */
+export function planBackupState(root, id) {
+  if (fs.existsSync(path.join(root, 'plans', id, 'remote.json'))) return null;
+  const on = backedUp(root, id);
+  const st = syncState(root, id);
+  return { backedUp: on, leftOut: leftOut(root, id), at: st.at, pending: on ? pendingOf(root, id).length : null, error: st.error, since: st.since };
+}
+
+/** Backing up, as it is here and there: {enabled, to, keyHere, keyThere, matches, where, error}. */
+export async function backupStatus({ to = backupSettings().to || 'postgres', person = null } = {}) {
+  const r = { enabled: backupOn(), to, keyHere: !!keyHere(to), keyThere: null, matches: null, where: null, error: null };
+  let target = null;
+  try {
+    target = await backupTarget(to, { person: keyPerson(to) ?? person });
+    r.where = target.where;
+    const rec = await target.getKey();
+    r.keyThere = !!rec;
+    if (rec && r.keyHere) r.matches = fingerprint(keyHere(to)) === rec.fingerprint;
+  } catch (e) {
+    r.error = e.message;
+  } finally {
+    await target?.close();
+  }
+  return r;
 }

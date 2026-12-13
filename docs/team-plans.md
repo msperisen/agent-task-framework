@@ -489,6 +489,13 @@ stays, read-only); refused while a change or a document is not backed up yet (th
 out of reach, say). Continue fetches the documents back; with backing up off or no key here
 it says so and the plan stays put away. The stub says `backedUp`; atf-web and the command
 line say where the documents are.
+atf-web (2026-12-13): Settings › Yours › Backup (`GET/POST /api/backup`): turning it on (the
+passphrase twice, or once to unlock a key set up on another devpod; passed to the server
+for that call only, never kept), Turn off, Change passphrase. A private plan's page has a
+Backup section (backed up when, what is only here, or not since and why; left out) with
+Leave it out / Back it up again; the plan data carries `backup` (planBackupState), sent
+again with an unchanged plan (it changes without the log). Every step of this section is
+built.
 
 **Order:** the private tables and functions, and keys (on, passphrase, unlocking on a new
 devpod); the encrypting remote, and a private plan synced through it as a shared plan is

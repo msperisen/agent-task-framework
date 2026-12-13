@@ -56,6 +56,7 @@ export const SETTINGS = [
   { scope: 'user', group: 'Team (shared plans)', path: ['team', 'ssl'], type: 'choice', choices: ['verify-full', 'require'], default: 'verify-full', label: 'TLS', help: 'verify-full: TLS, the server’s certificate checked; require: TLS without checking it.' },
   { scope: 'user', group: 'Team (shared plans)', path: ['team', 'secret_scan'], type: 'choice', choices: ['gitleaks', 'patterns'], labels: { gitleaks: 'nothing shared (gitleaks)', patterns: 'ATF’s own patterns (patterns)' }, default: 'gitleaks', label: 'Without gitleaks', help: 'Your shared plans’ documents and recorded files are checked for secrets before they go to the team: with gitleaks installed by gitleaks and ATF’s own patterns, whatever this says. Without it — gitleaks: they stay on this devpod until gitleaks is installed; patterns: they are checked by ATF’s own patterns alone and shared (fewer secrets recognised). Events are always checked.' },
   { scope: 'user', group: 'Team (shared plans)', path: ['team', 'secret_patterns'], type: 'lines', regex: true, default: [], label: 'Your team’s own secrets', help: 'Regular expressions, one per line, checked on top: what only your team knows is secret (an internal host name, a token format). E.g. corp\\.internal or XYZ-[0-9a-f]{32}.' },
+  { scope: 'user', group: 'Backup (your private plans)', path: ['backup', '$panel'], type: 'backup', default: null, label: 'Backup', help: 'Your private plans’ logs and documents, encrypted here with your passphrase, to the team’s database (the server under Team): off until you turn it on. Only you can read them, not a teammate, not an admin. There is no reset: a lost passphrase cannot be recovered; keep it in a password manager. A plan can be left out on its page. atf backup restore brings them back on a new devpod.' },
   { scope: 'user', group: 'Team (shared plans)', path: ['team', '$check'], type: 'teamcheck', default: null, label: 'Check', help: 'atf team check: the login command, the connection, who you are there, the ATF tables, notifications, and how what you share is checked for secrets.' },
   { scope: 'user', group: 'Agents (the session daemon: atf-web, atf spawn outside herdr)', path: ['sessions', 'lifecycle'], type: 'choice', choices: ['ephemeral', 'persistent'], default: 'ephemeral', label: 'Finished agents', help: 'ephemeral: their sessions close once they finished; persistent: they stay.' },
   // ---- herdr's plugin
@@ -204,7 +205,7 @@ export function checkChange(scope, { path: p, value }, { themes = [], extra = []
         }
     return lines;
   }
-  if (s?.type === 'teamcheck') throw bad('not a setting');
+  if (s?.type === 'teamcheck' || s?.type === 'backup') throw bad('not a setting');
   if (s?.type === 'workspaces') {
     if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(x))) throw bad('a list of workspace names');
     return [...new Set(value)].sort();

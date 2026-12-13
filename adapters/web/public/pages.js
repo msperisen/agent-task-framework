@@ -385,10 +385,29 @@ function planPage(tab, p) {
   return h('div', { class: 'page' }, out);
 }
 
+/**
+ * A private plan's backup (src/backup.mjs; with backing up on): when, what is only here, or
+ * left out; Leave out / Back up again. Settings › Yours › Backup turns it on.
+ */
+function backupSection(p) {
+  const b = p.backup;
+  if (!b) return null;
+  const when = (t) => (t ? `${ago(t)} ago` : '');
+  const line = b.leftOut
+    ? h('p', { class: 'meta' }, 'Left out: nothing of it is backed up from now on (what was stays).')
+    : p.away
+      ? h('p', { class: 'meta' }, 'Backed up; its documents are in the backup while it is put away (Continue fetches them).')
+      : b.error
+        ? h('p', { class: 'c-yellow' }, `Not backed up since ${String(b.since ?? '').slice(0, 16).replace('T', ' ')}: ${b.error}.${b.pending ? ` ${b.pending} change${b.pending > 1 ? 's' : ''} only on this devpod.` : ''}`)
+        : h('p', { class: 'meta' }, b.at ? `Encrypted, backed up ${when(b.at)}${b.pending ? ` · ${b.pending} to go` : ''}.` : 'Encrypted; not backed up yet (the sync process does it).');
+  return sec('Backup', line, p.away ? '' : h('div', { class: 'toolbar' }, btn({ label: b.leftOut ? 'Back it up again' : 'Leave it out', run: () => ctx.backupPlan(p, !b.leftOut) })));
+}
+
 /** A plan's people side: shared or private (Share), its task directories. */
 function teamSections(p, tab = null) {
   const tm = p.team;
-  if (!tm) return [];
+  const bk = backupSection(p);
+  if (!tm) return bk ? [bk] : [];
   const out = [];
   const s = tm.shared;
   if (s)
@@ -415,6 +434,7 @@ function teamSections(p, tab = null) {
         h('div', { class: 'toolbar' }, btn({ label: 'Share it', primary: true, run: () => ctx.sharePlan(p) }), btn({ label: 'Not now', run: () => ctx.shareNot(p) }))),
     );
   else if (p.open) out.push(sec('Private', h('p', { class: 'meta' }, 'Only on this devpod. Share it, and your team can join it and work on it with you (its log and documents go to the team’s server).'), h('div', { class: 'toolbar' }, btn({ label: 'Share with your team…', run: () => ctx.askShare(p) }))));
+  if (bk) out.push(bk);
   // the plan's (atf plan repo add) and where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
   const ws = tm.workspaces ?? [];
   // their disk (src/disk.mjs, /api/disk): measured after the page draws (a second or so), again
