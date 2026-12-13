@@ -173,6 +173,22 @@ function dirTarget(base, person) {
       fs.mkdirSync(path.join(dir, 'plans'), { recursive: true });
       return events().push(plan, list, basedOn, { strict });
     },
+    async putOwnBlob(id, buf) {
+      reachable();
+      const f = path.join(dir, 'blobs', id);
+      if (fs.existsSync(f)) return;
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(`${f}.${process.pid}`, buf);
+      fs.renameSync(`${f}.${process.pid}`, f);
+    },
+    async getOwnBlob(id) {
+      reachable();
+      try {
+        return fs.readFileSync(path.join(dir, 'blobs', id));
+      } catch {
+        return null;
+      }
+    },
     close() {},
   };
 }
@@ -208,6 +224,13 @@ async function postgresTarget(cfg = {}) {
     async pushOwn(plan, list, basedOn, strict) {
       const r = await (await conn()).query('select atf_own_push($1, $2, $3::jsonb, $4) as stored', [plan, basedOn, JSON.stringify(list), !!strict]).catch(missing);
       return r.rows[0]?.stored ?? null;
+    },
+    async putOwnBlob(id, buf) {
+      await (await conn()).query('select atf_own_put_blob($1, $2::bytea)', [id, buf]).catch(missing);
+    },
+    async getOwnBlob(id) {
+      const r = await (await conn()).query('select atf_own_get_blob($1) as data', [id]).catch(missing);
+      return r.rows[0]?.data ?? null;
     },
     close: () => c?.close(),
   };
@@ -274,10 +297,22 @@ export async function newPassphrase(target, ask) {
  */
 export function backupRemote(target, key) {
   const planName = (plan) => nameOf(key, `plan:${plan}`);
+  const blobName = (sha) => nameOf(key, `blob:${sha}`); // not the sha: nobody tests for a known file
   return {
     kind: 'backup',
     to: target.to,
     where: target.where,
+    // only its person reads it: what a shared plan holds back as a possible secret goes
+    // (src/docsync.mjs)
+    ownOnly: true,
+    /** A document's or recorded file's content, by its sha256: encrypted, under its HMAC. */
+    async putBlob(sha, buf) {
+      await target.putOwnBlob(blobName(sha), seal(key, buf));
+    },
+    async getBlob(sha) {
+      const box = await target.getOwnBlob(blobName(sha));
+      return box ? unseal(key, b64(box)) : null;
+    },
     async pull(plan, after = 0) {
       const rows = await target.pullOwn(planName(plan), after);
       return rows.map((r) => ({ ...JSON.parse(unseal(key, b64(r.data)).toString('utf8')), seq: Number(r.seq) }));

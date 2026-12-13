@@ -470,6 +470,11 @@ step); two devpods with the same plan renumber and show conflicts as for a share
 `atf backup now [--plan]`, `atf backup off <plan>` / `on <plan>` (the plan's backup.json),
 `atf backup status` per plan (backed up when, what is only here). The key file names whose
 it is (a folder target is per person; the sync process serves every project).
+Documents (2026-12-13): `backupRemote` has blobs (`atf_own_blobs` through `atf_own_put_blob`
+and `atf_own_get_blob`), each named by an HMAC of its sha256 and encrypted, so docsync
+backs up a private plan's documents folder and recorded files as it shares a shared plan's,
+and writes them into the folder on another devpod with the plan. Nothing is held back as a
+possible secret (only its person reads it; the remote says so: `ownOnly`).
 
 **Order:** the private tables and functions, and keys (on, passphrase, unlocking on a new
 devpod); the encrypting remote, and a private plan synced through it as a shared plan is

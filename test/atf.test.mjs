@@ -1,5 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -4866,7 +4867,7 @@ test('backing up: opt-in, a passphrase locks a random key; a new devpod unlocks 
   fs.rmSync(s.dir, { recursive: true, force: true });
 });
 
-test('backing up a private plan: its log synced encrypted, as a shared plan\'s; left out, shared: not; the same plan on two devpods: renumbered, not forked', async () => {
+test('backing up a private plan: its log and documents synced encrypted, as a shared plan\'s; left out, shared: not; the same plan on two devpods: renumbered, not forked', async () => {
   const { backupRemote, backupTarget } = await import('../src/backup.mjs');
   const { startSync } = await import('../src/syncd.mjs');
   const { syncState } = await import('../src/sync.mjs');
@@ -4949,6 +4950,23 @@ test('backing up a private plan: its log synced encrypted, as a shared plan\'s; 
   assert.deepEqual(Object.keys(ta).sort(), Object.keys(tb).sort(), 'one plan, not two');
   const titles = Object.values(ta).map((t) => t.title);
   assert.ok(titles.includes('On devpod A') && titles.includes('On devpod B'), 'both kept: one renumbered');
+  // documents: encrypted under a name of their own, on the other devpod written into its
+  // folder; what a shared plan would hold back as a secret is backed up (only its person reads it)
+  const docsA = path.join(rootA, 'plans', plan, 'docs');
+  const docsB = path.join(rootB, 'plans', plan, 'docs');
+  fs.mkdirSync(path.join(docsA, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), '# The fee rules\nlate after 30 days\n');
+  fs.writeFileSync(path.join(docsA, 'keys.txt'), 'aws: AKIAZ7Q3M4N5P6R8T2VW\n');
+  assert.equal(atf(['now', '--plan', plan]).plans[0].ok, true);
+  const blobs = fs.readdirSync(path.join(remote, 'own', 'lea@example.test', 'blobs'));
+  assert.equal(blobs.length, 2);
+  const shas = ['# The fee rules\nlate after 30 days\n', 'aws: AKIAZ7Q3M4N5P6R8T2VW\n'].map((x) => crypto.createHash('sha256').update(x).digest('hex'));
+  assert.ok(!blobs.some((b) => shas.includes(b)), 'not named by their sha256');
+  const inBlobs = blobs.map((b) => fs.readFileSync(path.join(remote, 'own', 'lea@example.test', 'blobs', b), 'latin1')).join('');
+  assert.ok(!inBlobs.includes('fee rules') && !inBlobs.includes('AKIA'), 'encrypted');
+  assert.equal(atf(['now', '--plan', plan], '', humanB, b.dir).plans[0].ok, true);
+  assert.equal(fs.readFileSync(path.join(docsB, 'notes', 'design.md'), 'utf8'), '# The fee rules\nlate after 30 days\n');
+  assert.equal(fs.readFileSync(path.join(docsB, 'keys.txt'), 'utf8'), 'aws: AKIAZ7Q3M4N5P6R8T2VW\n', 'not held back');
   target.close();
   fs.rmSync(a.dir, { recursive: true, force: true });
   fs.rmSync(b.dir, { recursive: true, force: true });
@@ -4985,6 +5003,7 @@ test('Postgres: backups are in tables nobody may read; only the functions reach 
     assert.equal(await lea.setKey(lockKey('new words for it', Buffer.alloc(32, 1)), made.rec.locked), false, 'another key: refused');
     assert.equal(await lea.setKey(re, made.rec.locked), true);
     assert.deepEqual(unlockKey('new words for it', await lea.getKey()), made.key);
+    const denied = (sql, user) => assert.throws(() => pg.psql(sql, user, `${user}-pw`), /permission denied/, sql);
     // a plan's log through the functions: encrypted, numbered, each person's own
     const { backupRemote } = await import('../src/backup.mjs');
     const ev = (id, title) => ({ id, ts: new Date().toISOString(), type: 'task.created', task: id, actor: { id: 'human' }, data: { title } });
@@ -4997,8 +5016,15 @@ test('Postgres: backups are in tables nobody may read; only the functions reach 
     assert.deepEqual(await backupRemote(greg, made.key).pull('my-plan', 0), [], 'Greg reaches only his own, even with the key');
     const raw = pg.psql("select plan || ' ' || encode(data, 'escape') from atf_own_events");
     assert.ok(!raw.includes('my-plan') && !raw.includes('Three') && !raw.includes('task.created'), 'an admin sees no plan, no title');
+    // documents: encrypted under an HMAC of their sha, each person's own
+    await r.putBlob('ab'.repeat(32), Buffer.from('the fee rules'));
+    await r.putBlob('ab'.repeat(32), Buffer.from('the fee rules')); // again: nothing changes
+    assert.equal((await r.getBlob('ab'.repeat(32))).toString(), 'the fee rules');
+    assert.equal(await backupRemote(greg, made.key).getBlob('ab'.repeat(32)), null, 'not Greg\'s');
+    const blobRows = pg.psql("select id || ' ' || encode(data, 'escape') from atf_own_blobs");
+    assert.ok(!blobRows.includes('ab'.repeat(32)) && !blobRows.includes('fee rules'), 'an admin sees no sha, no content');
+    denied('select * from atf_own_blobs', 'greg');
     // the tables themselves: nobody in the team reads or writes them, nor makes objects in public
-    const denied = (sql, user) => assert.throws(() => pg.psql(sql, user, `${user}-pw`), /permission denied/, sql);
     denied('select * from atf_own_events', 'greg');
     denied('select * from atf_own_events', 'lea');
     denied('select * from atf_own_keys', 'greg');

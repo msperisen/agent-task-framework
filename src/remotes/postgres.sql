@@ -188,6 +188,34 @@ create or replace function atf_own_pull(p_plan text, p_after bigint) returns tab
 language sql stable security definer set search_path = public as $$
   select e.seq, e.data from atf_own_events e where e.person = atf_person() and e.plan = p_plan and e.seq > p_after order by e.seq
 $$;
+-- a backed-up plan's documents and recorded files: named by an HMAC of their content under
+-- the person's key (no content hash anyone could test), encrypted; added, never changed
+create table if not exists atf_own_blobs (
+  person text not null,
+  id text not null,
+  data bytea not null,
+  size integer not null,
+  at timestamptz not null default now(),
+  primary key (person, id)
+);
+create or replace function atf_own_put_blob(p_id text, p_data bytea) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  who text := atf_person();
+begin
+  if who is null then
+    raise exception 'ATF does not know who % is: add them to atf_people (role, email, name)', session_user;
+  end if;
+  insert into atf_own_blobs (person, id, data, size) values (who, p_id, p_data, length(p_data)) on conflict (person, id) do nothing;
+end $$;
+create or replace function atf_own_get_blob(p_id text) returns bytea
+language sql stable security definer set search_path = public as $$
+  select data from atf_own_blobs where person = atf_person() and id = p_id
+$$;
+revoke all on atf_own_blobs from public;
+revoke all on function atf_own_put_blob(text, bytea) from public;
+revoke all on function atf_own_get_blob(text) from public;
+grant execute on function atf_own_put_blob(text, bytea), atf_own_get_blob(text) to atf_team;
 revoke all on atf_own_events from public;
 revoke all on function atf_own_push(text, bigint, jsonb, boolean) from public;
 revoke all on function atf_own_pull(text, bigint) from public;

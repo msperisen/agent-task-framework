@@ -11,7 +11,8 @@
 // changed in both places (two versions based on the same one) is merged by the devpod whose
 // version came first in the log: text with `git merge-file` (a clean merge is a new
 // version), else both are kept (theirs beside it, "name (greg).md") and it is a conflict
-// for both people. Deletes go the same way. A private plan has none of this.
+// for both people. Deletes go the same way. A private plan has none of this, unless it is
+// backed up (src/backup.mjs: the same, encrypted, nothing held back).
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -118,7 +119,7 @@ export function docsSignature(root, plan) {
 }
 
 /** May `buf` go up? Held (recorded in s.held under `key`) when not: false. */
-function mayShare(s, key, buf, sha, what) {
+function mayShareChecked(s, key, buf, sha, what) {
   if (s.allowed.has(sha)) {
     delete s.held[key];
     return true;
@@ -138,6 +139,8 @@ function mayShare(s, key, buf, sha, what) {
  * (written locally; the sync pushes them). Recorded writes' contents go up too.
  */
 async function saveLocal(root, plan, remote, actor, s) {
+  // a backed-up private plan's remote (src/backup.mjs): only its person reads it, nothing held back
+  const mayShare = remote.ownOnly ? () => true : mayShareChecked;
   const dir = docsDir(root, plan);
   const now = scan(dir);
   const events = [];
