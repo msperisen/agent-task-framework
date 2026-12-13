@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { userConfigDir } from './config.mjs';
 import { readConfigFile, writeConfigFile } from './toml.mjs';
+import { dirRemote } from './remotes/dir.mjs';
 
 // scrypt: memory-hard, so guessing a passphrase from the database's copy is slow
 export const KDF = { name: 'scrypt', N: 1 << 15, r: 8, p: 1 };
@@ -104,12 +105,22 @@ export function keyHere(to) {
   }
 }
 
+/** Whose the key here is (an email; a folder target is per person), or null. */
+export function keyPerson(to) {
+  try {
+    const k = JSON.parse(fs.readFileSync(keyFile(), 'utf8'));
+    return k.to === to ? k.person ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Keep the data key here: only you can read the file. */
-export function keepKey(to, key) {
+export function keepKey(to, key, person = null) {
   const f = keyFile();
   fs.mkdirSync(path.dirname(f), { recursive: true });
   const tmp = `${f}.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify({ v: 1, to, key: key.toString('base64'), at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ v: 1, to, person, key: key.toString('base64'), at: new Date().toISOString() }) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, f);
   fs.chmodSync(f, 0o600);
 }
@@ -125,12 +136,14 @@ function dirTarget(base, person) {
   if (!person) throw new Error('backing up needs to know who you are (git config user.email)');
   const dir = path.join(base, 'own', person);
   const file = path.join(dir, 'key.json');
+  const events = () => dirRemote({ path: path.join(dir, 'plans') }); // numbered as a shared folder's
   const reachable = () => {
     if (!fs.existsSync(base)) throw new Error(`not reachable: ${base}`);
   };
   return {
     to: `dir:${base}`,
     where: base,
+    person,
     encrypts: true,
     async getKey() {
       reachable();
@@ -149,6 +162,17 @@ function dirTarget(base, person) {
       fs.writeFileSync(file, JSON.stringify({ salt: rec.salt.toString('base64'), locked: rec.locked.toString('base64'), kdf: rec.kdf, fingerprint: rec.fingerprint, at: new Date().toISOString() }) + '\n');
       return true;
     },
+    // a plan's events, as stored: [{seq, id, data}] (encrypted: backupRemote)
+    async pullOwn(plan, after) {
+      reachable();
+      fs.mkdirSync(path.join(dir, 'plans'), { recursive: true });
+      return events().pull(plan, after);
+    },
+    async pushOwn(plan, list, basedOn, strict) {
+      reachable();
+      fs.mkdirSync(path.join(dir, 'plans'), { recursive: true });
+      return events().push(plan, list, basedOn, { strict });
+    },
     close() {},
   };
 }
@@ -158,7 +182,9 @@ async function postgresTarget(cfg = {}) {
   const pg = await import('./remotes/postgres.mjs');
   const s = pg.pgSettings(cfg);
   let c = null;
-  const conn = async () => (c ??= await pg.pgConnect(s));
+  let opening = null;
+  // one connection, opened again when it drops (the sync process keeps the target)
+  const conn = async () => c ?? (opening ??= pg.pgConnect(s, { onClose: () => (c = null) }).then((x) => (c = x)).finally(() => (opening = null)));
   const missing = (e) => {
     if (e.code === '42883') throw new Error('the team\'s server has no backup functions yet: run atf team setup\'s output again on it (once per team)');
     throw e;
@@ -174,6 +200,14 @@ async function postgresTarget(cfg = {}) {
     async setKey(rec, prev) {
       const r = await (await conn()).query('select atf_own_set_key($1::bytea, $2::bytea, $3::jsonb, $4, $5::bytea) as ok', [rec.salt, rec.locked, JSON.stringify(rec.kdf), rec.fingerprint, prev ?? null]).catch(missing);
       return r.rows[0]?.ok === true;
+    },
+    async pullOwn(plan, after) {
+      const r = await (await conn()).query('select seq, data from atf_own_pull($1, $2)', [plan, after]).catch(missing);
+      return r.rows.map((x) => ({ seq: Number(x.seq), data: x.data }));
+    },
+    async pushOwn(plan, list, basedOn, strict) {
+      const r = await (await conn()).query('select atf_own_push($1, $2, $3::jsonb, $4) as stored', [plan, basedOn, JSON.stringify(list), !!strict]).catch(missing);
+      return r.rows[0]?.stored ?? null;
     },
     close: () => c?.close(),
   };
@@ -213,7 +247,7 @@ export async function turnOn(target, ask) {
     key = made.key;
     first = true;
   }
-  keepKey(target.to, key);
+  keepKey(target.to, key, target.person ?? null);
   setBackupSettings({ enabled: true, to: target.to });
   return { first, to: target.to, where: target.where };
 }
@@ -227,6 +261,56 @@ export async function newPassphrase(target, ask) {
   checkPassphrase(p);
   if ((await ask('the same again: ')) !== p) throw new Error('the two were not the same: nothing changed');
   if (!(await target.setKey(lockKey(p, key), rec.locked))) throw new Error('it was changed meanwhile (another devpod): try again');
-  keepKey(target.to, key);
+  keepKey(target.to, key, target.person ?? null);
   return { to: target.to, where: target.where };
+}
+
+// ---------------------------------------------------------------- the encrypting remote
+
+/**
+ * A remote for src/sync.mjs (pull, push) over `target`'s private events: the plan and each
+ * event named by an HMAC under `key`, each event encrypted (its seq is the target's). A
+ * backed-up plan syncs through it as a shared plan does through its remote.
+ */
+export function backupRemote(target, key) {
+  const planName = (plan) => nameOf(key, `plan:${plan}`);
+  return {
+    kind: 'backup',
+    to: target.to,
+    where: target.where,
+    async pull(plan, after = 0) {
+      const rows = await target.pullOwn(planName(plan), after);
+      return rows.map((r) => ({ ...JSON.parse(unseal(key, b64(r.data)).toString('utf8')), seq: Number(r.seq) }));
+    },
+    async push(plan, events, basedOn, { strict = false } = {}) {
+      const list = events.map(({ seq, ...e }) => ({ id: nameOf(key, `event:${e.id}`), data: seal(key, Buffer.from(JSON.stringify(e))).toString('base64') }));
+      return target.pushOwn(planName(plan), list, basedOn, strict);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- which plans
+
+const backupFile = (root, plan) => path.join(root, 'plans', plan, 'backup.json');
+
+/** A plan left out of backing up (atf backup off <plan>)? */
+export function leftOut(root, plan) {
+  try {
+    return JSON.parse(fs.readFileSync(backupFile(root, plan), 'utf8')).off === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Leave plan `plan` out of backing up, or take it in again. */
+export function setLeftOut(root, plan, off) {
+  const f = backupFile(root, plan);
+  if (!off) return fs.rmSync(f, { force: true });
+  fs.writeFileSync(f, JSON.stringify({ off: true, at: new Date().toISOString() }) + '\n');
+}
+
+/** Is plan `plan` backed up: on, private (not shared), not left out, not put away. */
+export function backedUp(root, plan) {
+  const dir = path.join(root, 'plans', plan);
+  return backupOn() && !fs.existsSync(path.join(dir, 'remote.json')) && !fs.existsSync(path.join(dir, 'away.json')) && !leftOut(root, plan);
 }

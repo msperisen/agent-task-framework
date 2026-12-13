@@ -4866,6 +4866,94 @@ test('backing up: opt-in, a passphrase locks a random key; a new devpod unlocks 
   fs.rmSync(s.dir, { recursive: true, force: true });
 });
 
+test('backing up a private plan: its log synced encrypted, as a shared plan\'s; left out, shared: not; the same plan on two devpods: renumbered, not forked', async () => {
+  const { backupRemote, backupTarget } = await import('../src/backup.mjs');
+  const { startSync } = await import('../src/syncd.mjs');
+  const { syncState } = await import('../src/sync.mjs');
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '', env = human, cwd = a.dir) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd, env, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  a.run(['add', 'A secret-sounding task title']);
+  assert.match(atf(['now']).err, /backing up is off/, 'nothing goes until it is on');
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  const now = atf(['now']);
+  assert.deepEqual(now.plans.map((p) => [p.plan, p.ok, p.pushed > 0]), [[plan, true, true]]);
+  // on the target: no plan id, no title, no event in the clear
+  const files = execFileSync('find', [remote, '-type', 'f']).toString().trim().split('\n');
+  const stored = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  assert.ok(!files.some((f) => f.includes(plan)), 'the plan is not named by its id');
+  for (const x of [plan, 'secret-sounding', 'task.created']) assert.ok(!stored.includes(x), `no ${x} in what is stored`);
+  // what is there, decrypted with the key: the plan's log
+  const key = Buffer.from(JSON.parse(fs.readFileSync(path.join(a.dir, 'xdg-config', 'atf', 'backup.key'), 'utf8')).key, 'base64');
+  const target = await backupTarget(to, { person: 'lea@example.test' });
+  const back = await backupRemote(target, key).pull(plan, 0);
+  const local = fs.readFileSync(path.join(rootA, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(back.map((e) => [e.seq, e.id]), local.map((e) => [e.seq, e.id]));
+  assert.equal(atf(['status']).plans.find((p) => p.plan === plan).pending, 0);
+  // the sync process: a write here goes at once
+  // the sync process runs here: with the sandbox's settings (its [backup], its key)
+  const xdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = a.env.XDG_CONFIG_HOME;
+  const sync = startSync({ lock: false, roots: () => [rootA], dirPollMs: 200 });
+  try {
+    await sync.ready;
+    assert.equal(sync.entries.size, 1, 'the private plan, backed up');
+    a.run(['add', 'Written while syncing']);
+    const until = async (f, ms = 10_000) => {
+      for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (await f()) return true;
+      return false;
+    };
+    assert.ok(await until(async () => (await backupRemote(target, key).pull(plan, 0)).some((e) => e.data?.title === 'Written while syncing')), 'pushed by the sync process');
+    assert.ok(await until(() => syncState(rootA, plan).synced === local.length + 1));
+  } finally {
+    await sync.stop();
+    if (xdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = xdg;
+  }
+  // left out: nothing more of it goes; taken in again: it does
+  assert.equal(atf(['off', plan]).leftOut, true);
+  a.run(['add', 'Not backed up']);
+  assert.deepEqual(atf(['now']).plans, []);
+  assert.equal(atf(['status']).plans.find((p) => p.plan === plan).leftOut, true);
+  assert.equal(atf(['on', plan]).leftOut, false);
+  assert.equal(atf(['now']).plans[0].pushed, 1);
+  // the same plan on a second devpod (as a restore will make it): both write while apart
+  const b = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: b.dir });
+  const rootB = path.join(b.dir, '.atf');
+  fs.cpSync(path.join(rootA, 'plans', plan), path.join(rootB, 'plans', plan), { recursive: true });
+  const humanB = { ...b.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\n', humanB, b.dir).code, 0);
+  a.run(['add', 'On devpod A', '--plan', plan]);
+  b.run(['add', 'On devpod B', '--plan', plan]);
+  assert.equal(atf(['now', '--plan', plan]).plans[0].ok, true);
+  const nb = atf(['now', '--plan', plan], '', humanB, b.dir);
+  assert.equal(nb.plans[0].ok, true);
+  assert.equal(nb.plans[0].fetched, 1, 'B got A\'s');
+  atf(['now', '--plan', plan]);
+  const tasks = (dir) => JSON.parse(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan, '--json'], { cwd: dir, env: human }).toString()).tasks;
+  const ta = tasks(a.dir);
+  const tb = tasks(b.dir);
+  assert.deepEqual(Object.keys(ta).sort(), Object.keys(tb).sort(), 'one plan, not two');
+  const titles = Object.values(ta).map((t) => t.title);
+  assert.ok(titles.includes('On devpod A') && titles.includes('On devpod B'), 'both kept: one renumbered');
+  target.close();
+  fs.rmSync(a.dir, { recursive: true, force: true });
+  fs.rmSync(b.dir, { recursive: true, force: true });
+});
+
 test('Postgres: backups are in tables nobody may read; only the functions reach them, each person their own', async (t) => {
   const { startPg } = await import('./pg-server.mjs');
   const pg = await startPg();
@@ -4897,8 +4985,22 @@ test('Postgres: backups are in tables nobody may read; only the functions reach 
     assert.equal(await lea.setKey(lockKey('new words for it', Buffer.alloc(32, 1)), made.rec.locked), false, 'another key: refused');
     assert.equal(await lea.setKey(re, made.rec.locked), true);
     assert.deepEqual(unlockKey('new words for it', await lea.getKey()), made.key);
+    // a plan's log through the functions: encrypted, numbered, each person's own
+    const { backupRemote } = await import('../src/backup.mjs');
+    const ev = (id, title) => ({ id, ts: new Date().toISOString(), type: 'task.created', task: id, actor: { id: 'human' }, data: { title } });
+    const r = backupRemote(lea, made.key);
+    const first = await r.push('my-plan', [ev('e1', 'One'), ev('e2', 'Two')], 0, { strict: true });
+    assert.deepEqual(first.map((x) => x.seq), [1, 2]);
+    assert.deepEqual((await r.push('my-plan', [ev('e2', 'Two'), ev('e3', 'Three')], 2, { strict: true })).map((x) => x.seq), [2, 3], 'a push repeated keeps its number');
+    assert.equal(await r.push('my-plan', [ev('e4', 'Four')], 1, { strict: true }), null, 'strict: something was pushed since');
+    assert.deepEqual((await r.pull('my-plan', 1)).map((e) => [e.seq, e.id, e.data.title]), [[2, 'e2', 'Two'], [3, 'e3', 'Three']]);
+    assert.deepEqual(await backupRemote(greg, made.key).pull('my-plan', 0), [], 'Greg reaches only his own, even with the key');
+    const raw = pg.psql("select plan || ' ' || encode(data, 'escape') from atf_own_events");
+    assert.ok(!raw.includes('my-plan') && !raw.includes('Three') && !raw.includes('task.created'), 'an admin sees no plan, no title');
     // the tables themselves: nobody in the team reads or writes them, nor makes objects in public
     const denied = (sql, user) => assert.throws(() => pg.psql(sql, user, `${user}-pw`), /permission denied/, sql);
+    denied('select * from atf_own_events', 'greg');
+    denied('select * from atf_own_events', 'lea');
     denied('select * from atf_own_keys', 'greg');
     denied("insert into atf_own_keys values ('lea@example.test', '', '', '{}', 'x')", 'greg');
     denied('create function public.atf_person() returns text language sql as $$ select 1::text $$', 'greg');

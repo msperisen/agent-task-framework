@@ -84,7 +84,7 @@ import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '..
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
-import { backupSettings, backupTarget, fingerprint, keyFile, keyHere, newPassphrase, setBackupSettings, turnOn } from '../src/backup.mjs';
+import { backedUp, backupOn, backupRemote, backupSettings, backupTarget, fingerprint, keyFile, keyHere, keyPerson, leftOut, newPassphrase, setBackupSettings, setLeftOut, turnOn } from '../src/backup.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
 import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
 import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
@@ -191,6 +191,9 @@ Setup / plans
   atf backup [status] | on | off | passphrase
                                         back up your private plans (opt-in): encrypted here
                                         with your passphrase, to the team's database; no reset
+  atf backup now | off <plan> | on <plan>
+                                        back up now (the sync process does it all along); a
+                                        plan left out, or taken in again
   atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
                                         what two people changed at once while out of sync: both
                                         kept, shown to both; whoever checks it settles it
@@ -2055,9 +2058,43 @@ const commands = {
     // here for the team's database; the passphrase is asked only when you turn it on
     const sub = pos.shift() || 'status';
     const agent = process.env.ATF_ROLE && process.env.ATF_ROLE !== 'human';
-    if (agent && ['on', 'passphrase'].includes(sub)) die('backing up, and its passphrase, are your person\'s own: they run atf backup on in their shell');
+    if (agent && ['on', 'off', 'passphrase'].includes(sub)) die(`backing up, what is left out of it, and its passphrase are your person's own: they run atf backup ${sub} in their shell`);
     const to = FLAGS.to || backupSettings().to || 'postgres';
-    const person = currentPerson(process.cwd())?.email ?? null;
+    const person = keyPerson(to) ?? currentPerson(process.cwd())?.email ?? null; // as turned on, else you here
+    const root = findRoot();
+    // a plan named: left out, or taken in again (its own backup.json)
+    if ((sub === 'on' || sub === 'off') && pos[0]) {
+      if (!root) die('not in an ATF project');
+      const id = pos[0];
+      if (!listPlanIds(root).includes(id)) die(`no plan ${id} here`);
+      if (isShared(root, id)) die(`${id} is shared: the team's database holds it already, it is not backed up`);
+      setLeftOut(root, id, sub === 'off');
+      return out({ ok: true, plan: id, leftOut: sub === 'off' }, sub === 'off' ? `${id} is left out of backing up: nothing more of it goes (what is backed up stays)` : `${id} is backed up again${backupOn() ? '' : ' (when backing up is on: atf backup on)'}`);
+    }
+    if (sub === 'now') {
+      // the private plans here, synced now (the sync process does it all along)
+      if (!backupOn()) die('backing up is off: atf backup on');
+      const key = keyHere(to);
+      if (!key) die('no key on this devpod: atf backup on (asks for your passphrase)');
+      if (!root) die('not in an ATF project');
+      const ids = FLAGS.plan ? [FLAGS.plan] : listPlanIds(root).filter((id) => backedUp(root, id));
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      const remote = backupRemote(target, key);
+      const res = [];
+      try {
+        for (const id of ids) {
+          if (!backedUp(root, id)) {
+            res.push({ plan: id, ok: false, error: isShared(root, id) ? 'shared: not backed up' : 'left out, or put away' });
+            continue;
+          }
+          const r = await syncShared(root, id, remote, resolveActor({ id: 'human', role: 'human' }), currentPerson(root));
+          res.push({ plan: id, ok: r.ok, pushed: r.pushed ?? 0, fetched: r.fetched ?? 0, error: r.error ?? null });
+        }
+      } finally {
+        await target.close();
+      }
+      return out({ ok: res.every((r) => r.ok), plans: res }, res.length ? res.map((r) => (r.ok ? `${r.plan}: backed up${r.pushed ? ` (${r.pushed} new)` : ''}${r.fetched ? `, ${r.fetched} from another devpod` : ''}` : red(`${r.plan}: ${r.error}`))).join('\n') : 'no private plan here to back up');
+    }
     if (sub === 'on' || sub === 'passphrase') {
       const target = await backupTarget(to, { person }).catch((e) => die(e.message));
       try {
@@ -2103,9 +2140,30 @@ const commands = {
         ...(r.matches === false ? [red('the key here is not the one there: atf backup on (asks for your passphrase)')] : []),
         ...(r.enabled && !r.keyHere ? [yellow('no key on this devpod: atf backup on (asks for your passphrase)')] : []),
       ];
+      // the private plans here: backed up up to when, what is still only here
+      const plans = root
+        ? listPlanIds(root)
+            .filter((id) => !isShared(root, id))
+            .map((id) => {
+              const st = syncState(root, id);
+              return { plan: id, backedUp: backedUp(root, id), leftOut: leftOut(root, id), at: st.at, pending: backedUp(root, id) ? pendingOf(root, id).length : null, error: st.error, since: st.since };
+            })
+        : [];
+      r.plans = plans;
+      if (r.enabled)
+        for (const x of plans)
+          lines.push(
+            x.leftOut
+              ? dim(`  ${x.plan}: left out`)
+              : !x.backedUp
+                ? dim(`  ${x.plan}: put away here`)
+                : x.error
+                  ? yellow(`  ${x.plan}: not backed up since ${x.since} (${x.error})${x.pending ? `; ${x.pending} only here` : ''}`)
+                  : `  ${x.plan}: ${x.at ? `backed up ${x.at}` : 'not yet'}${x.pending ? yellow(`; ${x.pending} only here`) : ''}`,
+          );
       return out({ ok: true, ...r }, lines.join('\n'));
     }
-    die('atf backup [status] | on [--to postgres] | off | passphrase');
+    die('atf backup [status] | on [<plan>] [--to postgres] | off [<plan>] | now [--plan <id>] | passphrase');
   },
 
   async team(pos) {

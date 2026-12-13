@@ -134,6 +134,64 @@ begin
   get diagnostics n = row_count;
   return n = 1;
 end $$;
+-- a backed-up plan's events: the plan and each event named by an HMAC under the person's
+-- key, the event encrypted (only seq, the sizes and the times say anything)
+create table if not exists atf_own_events (
+  person text not null,
+  plan text not null,
+  seq bigint not null,
+  id text not null,
+  data bytea not null,
+  at timestamptz not null default now(),
+  primary key (person, plan, seq),
+  unique (person, plan, id)
+);
+-- push a devpod's pending events [{id, data (base64)}] (in its order), numbered after the
+-- last; one already here (its id: a push repeated) keeps its number. p_strict: only when
+-- nothing was pushed since p_based (else null: the devpod fetches first, as for a shared
+-- plan: the same plan on two devpods). Returns [{seq, id}].
+create or replace function atf_own_push(p_plan text, p_based bigint, p_events jsonb, p_strict boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  who text := atf_person();
+  last bigint;
+  e jsonb;
+  have bigint;
+  missing int;
+  stored jsonb := '[]'::jsonb;
+begin
+  if who is null then
+    raise exception 'ATF does not know who % is: add them to atf_people (role, email, name)', session_user;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('atf-own:' || who || ':' || p_plan, 0));
+  select coalesce(max(seq), 0) into last from atf_own_events where person = who and plan = p_plan;
+  if p_strict then
+    select count(*) into missing from jsonb_array_elements(p_events) x
+     where not exists (select 1 from atf_own_events where person = who and plan = p_plan and id = x.value->>'id');
+    if last <> p_based and missing > 0 then
+      return null;
+    end if;
+  end if;
+  for e in select value from jsonb_array_elements(p_events) loop
+    select seq into have from atf_own_events where person = who and plan = p_plan and id = e->>'id';
+    if have is null then
+      last := last + 1;
+      have := last;
+      insert into atf_own_events (person, plan, seq, id, data) values (who, p_plan, last, e->>'id', decode(e->>'data', 'base64'));
+    end if;
+    stored := stored || jsonb_build_array(jsonb_build_object('seq', have, 'id', e->>'id'));
+  end loop;
+  return stored;
+end $$;
+-- a backed-up plan's events after p_after, in order
+create or replace function atf_own_pull(p_plan text, p_after bigint) returns table (seq bigint, data bytea)
+language sql stable security definer set search_path = public as $$
+  select e.seq, e.data from atf_own_events e where e.person = atf_person() and e.plan = p_plan and e.seq > p_after order by e.seq
+$$;
+revoke all on atf_own_events from public;
+revoke all on function atf_own_push(text, bigint, jsonb, boolean) from public;
+revoke all on function atf_own_pull(text, bigint) from public;
+grant execute on function atf_own_push(text, bigint, jsonb, boolean), atf_own_pull(text, bigint) to atf_team;
 revoke all on atf_own_keys from public;
 revoke all on function atf_own_key() from public;
 revoke all on function atf_own_set_key(bytea, bytea, jsonb, text, bytea) from public;

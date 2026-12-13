@@ -460,6 +460,16 @@ stays: on again asks nothing), `atf backup status` (on or off, where, whether th
 is the one there). `atf_own_keys` also keeps the key's fingerprint (an HMAC by it), so a
 devpod's key is checked without the passphrase; `atf_own_set_key` sets it the first time,
 or over the one it was for the same key only. `dir:<path>` is the tests' target.
+The log (2026-12-13): `backupRemote` (src/backup.mjs) is a remote for src/sync.mjs over the
+target's private events (`atf_own_events` through `atf_own_push`, strict as `atf_push_strict`,
+and `atf_own_pull`): the plan named by an HMAC of its id, each event by an HMAC of its id and
+encrypted. The sync process backs up every private plan here (not shared, not left out, not
+put away) when backing up is on and the key is here, team mode or not, through the same
+`syncShared` as a shared plan (its documents follow when the remote has blobs: the next
+step); two devpods with the same plan renumber and show conflicts as for a shared plan.
+`atf backup now [--plan]`, `atf backup off <plan>` / `on <plan>` (the plan's backup.json),
+`atf backup status` per plan (backed up when, what is only here). The key file names whose
+it is (a folder target is per person; the sync process serves every project).
 
 **Order:** the private tables and functions, and keys (on, passphrase, unlocking on a new
 devpod); the encrypting remote, and a private plan synced through it as a shared plan is
