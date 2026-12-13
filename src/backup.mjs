@@ -1,0 +1,232 @@
+// Backing up a private plan (docs/team-plans.md): opt-in, encrypted on this devpod for the
+// team's database (teammates can make themselves admins there; only what they cannot read
+// stays private).
+//
+// Keys: a random 256-bit data key encrypts everything. The person's passphrase locks it
+// (scrypt with a random salt, then AES-256-GCM: a wrong passphrase fails at once); the
+// target keeps the salt and the locked key, so a new devpod unlocks it with the passphrase
+// alone, and a new passphrase locks the same key again (nothing re-encrypted). Here, the
+// unlocked key in ~/.config/atf/backup.key (mode 600): backups run unattended.
+//
+// [backup] in your config: enabled, to ("postgres": the team's server, [team]'s connection;
+// "dir:<path>": a folder, for the tests).
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { userConfigDir } from './config.mjs';
+import { readConfigFile, writeConfigFile } from './toml.mjs';
+
+// scrypt: memory-hard, so guessing a passphrase from the database's copy is slow
+export const KDF = { name: 'scrypt', N: 1 << 15, r: 8, p: 1 };
+const MAXMEM = 128 * 1024 * 1024;
+export const MIN_PASSPHRASE = 12;
+
+const derive = (passphrase, salt, kdf) => crypto.scryptSync(String(passphrase).normalize('NFC'), salt, 32, { N: kdf.N, r: kdf.r, p: kdf.p, maxmem: MAXMEM });
+
+/** `buf` encrypted with `key` (AES-256-GCM): a version byte, the nonce, the tag, the text. */
+export function seal(key, buf) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const text = Buffer.concat([c.update(buf), c.final()]);
+  return Buffer.concat([Buffer.from([1]), iv, c.getAuthTag(), text]);
+}
+
+/** What seal() made, back; throws when the key is not the one, or it was changed. */
+export function unseal(key, buf) {
+  if (buf[0] !== 1) throw new Error('not something ATF encrypted (or a newer ATF did)');
+  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(1, 13));
+  d.setAuthTag(buf.subarray(13, 29));
+  return Buffer.concat([d.update(buf.subarray(29)), d.final()]);
+}
+
+/** A name for `what` under the key (a plan's id, a document's content): the same here and on a new devpod, telling nothing. */
+export const nameOf = (key, what) => crypto.createHmac('sha256', key).update(what).digest('hex');
+
+/** A new data key, locked by `passphrase`: {key, rec} (rec goes to the target). */
+export function newKey(passphrase) {
+  const key = crypto.randomBytes(32);
+  return { key, rec: lockKey(passphrase, key) };
+}
+
+/** Which data key it is, telling nothing of it: a devpod's checked without the passphrase. */
+export const fingerprint = (key) => nameOf(key, 'atf backup key');
+
+/** `key` locked by `passphrase`: {salt, locked, kdf, fingerprint}. */
+export function lockKey(passphrase, key) {
+  const salt = crypto.randomBytes(16);
+  return { salt, locked: seal(derive(passphrase, salt, KDF), key), kdf: { ...KDF }, fingerprint: fingerprint(key) };
+}
+
+/** The data key out of `rec` (from the target); throws 'wrong passphrase'. */
+export function unlockKey(passphrase, rec) {
+  try {
+    return unseal(derive(passphrase, rec.salt, rec.kdf ?? KDF), rec.locked);
+  } catch {
+    throw Object.assign(new Error('wrong passphrase'), { wrongPassphrase: true });
+  }
+}
+
+export function checkPassphrase(p) {
+  if (String(p).length < MIN_PASSPHRASE) throw new Error(`a passphrase of at least ${MIN_PASSPHRASE} characters (a few words are easiest)`);
+}
+
+// ---------------------------------------------------------------- settings and the key here
+
+/** [backup] in your config. */
+export function backupSettings() {
+  try {
+    return readConfigFile(userConfigDir()).data?.backup ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Write [backup] (merged). */
+export function setBackupSettings(patch) {
+  const r = readConfigFile(userConfigDir());
+  if (r.error) throw new Error(`${r.file}: ${r.error}`);
+  const data = r.data ?? {};
+  data.backup = { ...(data.backup ?? {}), ...patch };
+  return writeConfigFile(userConfigDir(), data, 'config', r.file ? '' : '# Your settings (atf config shows the files in use)\n\n');
+}
+
+export const backupOn = () => backupSettings().enabled === true;
+
+export const keyFile = () => path.join(userConfigDir(), 'backup.key');
+
+/** The data key on this devpod, for `to`: a Buffer, or null. */
+export function keyHere(to) {
+  try {
+    const k = JSON.parse(fs.readFileSync(keyFile(), 'utf8'));
+    return k.to === to && k.key ? Buffer.from(k.key, 'base64') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep the data key here: only you can read the file. */
+export function keepKey(to, key) {
+  const f = keyFile();
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify({ v: 1, to, key: key.toString('base64'), at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, f);
+  fs.chmodSync(f, 0o600);
+}
+
+// ---------------------------------------------------------------- targets
+
+const b64 = (x) => (x == null ? null : Buffer.isBuffer(x) ? x : Buffer.from(x, 'base64'));
+const fromRow = (r) => (r ? { salt: b64(r.salt), locked: b64(r.locked), kdf: r.kdf, fingerprint: r.fingerprint, at: r.at ?? null } : null);
+const sameBuf = (a, b) => (a == null && b == null) || (a != null && b != null && Buffer.compare(a, b) === 0);
+
+/** "dir:/x" → a folder target (the tests'): <dir>/own/<person>/key.json. */
+function dirTarget(base, person) {
+  if (!person) throw new Error('backing up needs to know who you are (git config user.email)');
+  const dir = path.join(base, 'own', person);
+  const file = path.join(dir, 'key.json');
+  const reachable = () => {
+    if (!fs.existsSync(base)) throw new Error(`not reachable: ${base}`);
+  };
+  return {
+    to: `dir:${base}`,
+    where: base,
+    encrypts: true,
+    async getKey() {
+      reachable();
+      try {
+        return fromRow(JSON.parse(fs.readFileSync(file, 'utf8')));
+      } catch (e) {
+        if (e.code === 'ENOENT') return null;
+        throw e;
+      }
+    },
+    async setKey(rec, prev) {
+      reachable();
+      const now = await this.getKey();
+      if (prev == null ? now : !now || !sameBuf(now.locked, prev) || now.fingerprint !== rec.fingerprint) return false;
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ salt: rec.salt.toString('base64'), locked: rec.locked.toString('base64'), kdf: rec.kdf, fingerprint: rec.fingerprint, at: new Date().toISOString() }) + '\n');
+      return true;
+    },
+    close() {},
+  };
+}
+
+/** "postgres": the team's server ([team]'s connection), its private tables through atf_own_*. */
+async function postgresTarget(cfg = {}) {
+  const pg = await import('./remotes/postgres.mjs');
+  const s = pg.pgSettings(cfg);
+  let c = null;
+  const conn = async () => (c ??= await pg.pgConnect(s));
+  const missing = (e) => {
+    if (e.code === '42883') throw new Error('the team\'s server has no backup functions yet: run atf team setup\'s output again on it (once per team)');
+    throw e;
+  };
+  return {
+    to: 'postgres',
+    where: `${s.user}@${s.host}/${s.database ?? 'postgres'}`,
+    encrypts: true,
+    async getKey() {
+      const k = await (await conn()).query('select atf_own_key() as k').catch(missing);
+      return fromRow(k.rows[0]?.k);
+    },
+    async setKey(rec, prev) {
+      const r = await (await conn()).query('select atf_own_set_key($1::bytea, $2::bytea, $3::jsonb, $4, $5::bytea) as ok', [rec.salt, rec.locked, JSON.stringify(rec.kdf), rec.fingerprint, prev ?? null]).catch(missing);
+      return r.rows[0]?.ok === true;
+    },
+    close: () => c?.close(),
+  };
+}
+
+/**
+ * The target `to` names (default: [backup] to, else "postgres"); `person` for a folder's;
+ * `pg`: connection settings over [team]'s (the tests).
+ */
+export async function backupTarget(to = backupSettings().to || 'postgres', { person = null, pg = {} } = {}) {
+  if (to === 'postgres') return postgresTarget(pg);
+  if (String(to).startsWith('dir:')) return dirTarget(path.resolve(String(to).slice(4)), person);
+  throw new Error(`backup: no such target: ${to} (postgres, or dir:<path>)`);
+}
+
+// ---------------------------------------------------------------- turning it on, a new passphrase
+
+/**
+ * Turn backing up on, for `target`: the first time a new data key locked by the passphrase
+ * (`ask(question)` asks it, twice); set up before (another devpod) the passphrase unlocks
+ * it. The key kept here, [backup] on. Returns {first, to, where}.
+ */
+export async function turnOn(target, ask) {
+  let key = keyHere(target.to);
+  const rec = await target.getKey();
+  let first = false;
+  if (rec) {
+    // set up before: this devpod's key must be that one (else the passphrase unlocks it)
+    if (key && fingerprint(key) !== rec.fingerprint) key = null;
+    if (!key) key = unlockKey(await ask('your backup passphrase (set up before, on another devpod): '), rec);
+  } else {
+    const p = await ask(`a passphrase for your backups (at least ${MIN_PASSPHRASE} characters; there is no reset: keep it in a password manager): `);
+    checkPassphrase(p);
+    if ((await ask('the same again: ')) !== p) throw new Error('the two were not the same: nothing changed');
+    const made = newKey(p);
+    if (!(await target.setKey(made.rec, null))) throw new Error('backing up was set up meanwhile (another devpod): atf backup on again, with that passphrase');
+    key = made.key;
+    first = true;
+  }
+  keepKey(target.to, key);
+  setBackupSettings({ enabled: true, to: target.to });
+  return { first, to: target.to, where: target.where };
+}
+
+/** A new passphrase: the current one unlocks, the new one (twice) locks the same key again. */
+export async function newPassphrase(target, ask) {
+  const rec = await target.getKey();
+  if (!rec) throw new Error('backing up was never turned on: atf backup on');
+  const key = unlockKey(await ask('your current passphrase: '), rec);
+  const p = await ask(`the new passphrase (at least ${MIN_PASSPHRASE} characters): `);
+  checkPassphrase(p);
+  if ((await ask('the same again: ')) !== p) throw new Error('the two were not the same: nothing changed');
+  if (!(await target.setKey(lockKey(p, key), rec.locked))) throw new Error('it was changed meanwhile (another devpod): try again');
+  keepKey(target.to, key);
+  return { to: target.to, where: target.where };
+}

@@ -84,6 +84,7 @@ import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '..
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
+import { backupSettings, backupTarget, fingerprint, keyFile, keyHere, newPassphrase, setBackupSettings, turnOn } from '../src/backup.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
 import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
 import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
@@ -187,6 +188,9 @@ Setup / plans
                                         the connection, who you are there, LISTEN/NOTIFY, and
                                         how what you share is checked for secrets (gitleaks)
   atf team setup                        the SQL to run once per team (tables, atf_push)
+  atf backup [status] | on | off | passphrase
+                                        back up your private plans (opt-in): encrypted here
+                                        with your passphrase, to the team's database; no reset
   atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
                                         what two people changed at once while out of sync: both
                                         kept, shown to both; whoever checks it settles it
@@ -509,6 +513,40 @@ let FLAGS;
 let ROOT = null; // the project ctx() found: who "you" are is asked there (git config)
 let VIEW = null; // the plan being shown: whether agents carry their person
 const meHere = () => currentPerson(ROOT ?? process.cwd());
+
+/**
+ * A secret asked for (a passphrase): typed without echo on a terminal; else the next line of
+ * stdin (piped, the tests).
+ */
+let stdinLines = null;
+async function askSecret(question) {
+  if (!process.stdin.isTTY) {
+    if (!stdinLines) {
+      const chunks = [];
+      for await (const c of process.stdin) chunks.push(c);
+      stdinLines = Buffer.concat(chunks).toString('utf8').split(/\r?\n/);
+    }
+    if (!stdinLines.length || (stdinLines.length === 1 && stdinLines[0] === '')) throw new Error('no passphrase given (stdin ended)');
+    return stdinLines.shift();
+  }
+  process.stderr.write(question);
+  return new Promise((res, rej) => {
+    const s = process.stdin;
+    s.setRawMode(true);
+    s.resume();
+    let got = '';
+    const done = (f) => (s.setRawMode(false), s.pause(), s.off('data', on), process.stderr.write('\n'), f());
+    const on = (b) => {
+      for (const ch of b.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') return done(() => res(got));
+        if (ch === '\u0003') return done(() => rej(new Error('cancelled')));
+        if (ch === '\u007f' || ch === '\b') got = got.slice(0, -1);
+        else got += ch;
+      }
+    };
+    s.on('data', on);
+  });
+}
 const view = (state) => (state && (VIEW = state), state);
 /**
  * An actor or person as shown: a person by email as their short name (greg), an agent
@@ -2010,6 +2048,64 @@ const commands = {
     clearInterval(alive);
     await s.stop();
     process.exit(0);
+  },
+
+  async backup(pos) {
+    // backing up your private plans (docs/team-plans.md, src/backup.mjs): opt-in, encrypted
+    // here for the team's database; the passphrase is asked only when you turn it on
+    const sub = pos.shift() || 'status';
+    const agent = process.env.ATF_ROLE && process.env.ATF_ROLE !== 'human';
+    if (agent && ['on', 'passphrase'].includes(sub)) die('backing up, and its passphrase, are your person\'s own: they run atf backup on in their shell');
+    const to = FLAGS.to || backupSettings().to || 'postgres';
+    const person = currentPerson(process.cwd())?.email ?? null;
+    if (sub === 'on' || sub === 'passphrase') {
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      try {
+        const r = sub === 'on' ? await turnOn(target, askSecret) : await newPassphrase(target, askSecret);
+        if (sub === 'passphrase') return out({ ok: true, ...r }, `a new passphrase for your backups (${r.where}): the same key, locked again; nothing re-encrypted`);
+        return out(
+          { ok: true, ...r, keyFile: keyFile() },
+          r.first
+            ? `backing up is on (${r.where}): your private plans' logs and documents, encrypted here; the key is kept in ${keyFile()} (only you can read it). There is no reset: a lost passphrase cannot be recovered, by ATF or by anyone; keep it in a password manager.`
+            : `backing up is on (${r.where}), with the key set up before; it is kept in ${keyFile()}`,
+        );
+      } catch (e) {
+        die(e.message);
+      } finally {
+        await target.close();
+      }
+    }
+    if (sub === 'off') {
+      // your private plans are no longer backed up; what is backed up stays, and the key here
+      // (on again: no passphrase)
+      setBackupSettings({ enabled: false });
+      return out({ ok: true, enabled: false }, 'backing up is off: nothing more goes; what is backed up stays (atf backup on again: no passphrase asked on this devpod)');
+    }
+    if (sub === 'status') {
+      const set = backupSettings();
+      const r = { enabled: set.enabled === true, to, keyHere: !!keyHere(to), keyThere: null, matches: null, error: null };
+      if (r.enabled || r.keyHere) {
+        const target = await backupTarget(to, { person }).catch((e) => ((r.error = e.message), null));
+        try {
+          const rec = target && (await target.getKey());
+          r.keyThere = target ? !!rec : null;
+          r.where = target?.where;
+          if (rec && r.keyHere) r.matches = fingerprint(keyHere(to)) === rec.fingerprint;
+        } catch (e) {
+          r.error = e.message;
+        } finally {
+          await target?.close();
+        }
+      }
+      const lines = [
+        r.enabled ? `${green('backing up is on')} (${r.where ?? to})` : `backing up is off${r.keyThere || r.keyHere ? ' (set up before: atf backup on)' : ' (atf backup on: your private plans, encrypted, to the team\'s database)'}`,
+        ...(r.error ? [red(`not reachable: ${r.error}`)] : []),
+        ...(r.matches === false ? [red('the key here is not the one there: atf backup on (asks for your passphrase)')] : []),
+        ...(r.enabled && !r.keyHere ? [yellow('no key on this devpod: atf backup on (asks for your passphrase)')] : []),
+      ];
+      return out({ ok: true, ...r }, lines.join('\n'));
+    }
+    die('atf backup [status] | on [--to postgres] | off | passphrase');
   },
 
   async team(pos) {

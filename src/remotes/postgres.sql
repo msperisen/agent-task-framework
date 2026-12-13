@@ -95,6 +95,52 @@ begin
   return atf_push(p_plan, p_based, p_events);
 end $$;
 
+-- Backing up a private plan (docs/team-plans.md): each person's own, encrypted on their
+-- devpod before it comes here. No grant on these tables to anyone: reached only through the
+-- atf_own_* functions, which take who you are from your login (atf_person()), never from an
+-- argument. Admins can read the tables; what is in them they cannot (the passphrase is the
+-- person's).
+create table if not exists atf_own_keys (
+  person text primary key,
+  salt bytea not null,   -- for scrypt over the passphrase
+  locked bytea not null, -- the data key, locked by the passphrase (AES-256-GCM)
+  kdf jsonb not null,    -- scrypt's parameters
+  fingerprint text not null, -- an HMAC by the data key: a devpod's key checked without the passphrase
+  at timestamptz not null default now()
+);
+-- your locked data key: {salt, locked, kdf, at}, or null (backup never set up)
+create or replace function atf_own_key() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('salt', encode(salt, 'base64'), 'locked', encode(locked, 'base64'), 'kdf', kdf, 'fingerprint', fingerprint, 'at', at)
+    from atf_own_keys where person = atf_person()
+$$;
+-- set it: the first time (p_prev null), or a new passphrase over the one you have (p_prev:
+-- the locked key as it is now). False when it changed meanwhile (another devpod set it up).
+create or replace function atf_own_set_key(p_salt bytea, p_locked bytea, p_kdf jsonb, p_fingerprint text, p_prev bytea) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare
+  who text := atf_person();
+  n int;
+begin
+  if who is null then
+    raise exception 'ATF does not know who % is: add them to atf_people (role, email, name)', session_user;
+  end if;
+  if p_prev is null then
+    insert into atf_own_keys (person, salt, locked, kdf, fingerprint) values (who, p_salt, p_locked, p_kdf, p_fingerprint) on conflict (person) do nothing;
+  else
+    -- the same data key under a new passphrase: its fingerprint does not change
+    update atf_own_keys set salt = p_salt, locked = p_locked, kdf = p_kdf, at = now() where person = who and locked = p_prev and fingerprint = p_fingerprint;
+  end if;
+  get diagnostics n = row_count;
+  return n = 1;
+end $$;
+revoke all on atf_own_keys from public;
+revoke all on function atf_own_key() from public;
+revoke all on function atf_own_set_key(bytea, bytea, jsonb, text, bytea) from public;
+grant execute on function atf_own_key(), atf_own_set_key(bytea, bytea, jsonb, text, bytea) to atf_team;
+-- nobody but the owner makes objects in public (the default from PostgreSQL 15 on): a
+-- function of someone's own there cannot stand in for one these functions use
+revoke create on schema public from public;
 revoke all on atf_events, atf_people, atf_blobs from public;
 grant select on atf_events, atf_people to atf_team;
 grant select, insert on atf_blobs to atf_team; -- content is addressed by its hash: added, never changed

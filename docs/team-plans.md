@@ -452,6 +452,15 @@ the person says; backing them up goes on from there. Turning a plan off asks whe
 drop its backup (`atf_own_drop`) or keep it. Sharing a backed-up plan stops its backup
 (the team's database holds it from then on) and drops it.
 
+**Built** (2026-12-13, src/backup.mjs): the keys. `atf backup on [--to postgres]` (the
+first time a passphrase, twice, at least 12 characters; set up before, the passphrase
+unlocks the key; an agent or coordinator is refused), `atf backup passphrase` (the current
+one, then the new one twice; refused for another key), `atf backup off` (the key here
+stays: on again asks nothing), `atf backup status` (on or off, where, whether the key here
+is the one there). `atf_own_keys` also keeps the key's fingerprint (an HMAC by it), so a
+devpod's key is checked without the passphrase; `atf_own_set_key` sets it the first time,
+or over the one it was for the same key only. `dir:<path>` is the tests' target.
+
 **Order:** the private tables and functions, and keys (on, passphrase, unlocking on a new
 devpod); the encrypting remote, and a private plan synced through it as a shared plan is
 (the sync process, `atf backup now`, status); documents; restore; Put away and Continue;

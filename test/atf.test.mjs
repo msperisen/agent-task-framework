@@ -4803,6 +4803,112 @@ test('Postgres: each devpod\'s sync process pushes writes at once and gets other
   }
 });
 
+test('backing up: opt-in, a passphrase locks a random key; a new devpod unlocks it; a new passphrase locks the same key; only the person turns it on', async () => {
+  const { seal, unseal, nameOf, newKey, unlockKey, lockKey, fingerprint } = await import('../src/backup.mjs');
+  // the encryption: what was sealed comes back; changed, or another key: refused
+  const k = Buffer.alloc(32, 7);
+  const box = seal(k, Buffer.from('the plan'));
+  assert.equal(unseal(k, box).toString(), 'the plan');
+  assert.notEqual(seal(k, Buffer.from('the plan')).toString('hex'), box.toString('hex'), 'a new nonce each time');
+  const bent = Buffer.from(box);
+  bent[bent.length - 1] ^= 1;
+  assert.throws(() => unseal(k, bent));
+  assert.throws(() => unseal(Buffer.alloc(32, 8), box));
+  assert.equal(nameOf(k, 'T-plan'), nameOf(k, 'T-plan'), 'a name: the same on any devpod');
+  assert.notEqual(nameOf(k, 'T-plan'), nameOf(Buffer.alloc(32, 8), 'T-plan'));
+  const made = newKey('correct horse battery');
+  assert.deepEqual(unlockKey('correct horse battery', made.rec), made.key);
+  assert.throws(() => unlockKey('wrong horse battery', made.rec), /wrong passphrase/);
+  const again = lockKey('new words for it', made.key);
+  assert.equal(again.fingerprint, made.rec.fingerprint, 'a new passphrase: the same key');
+  assert.equal(fingerprint(made.key), made.rec.fingerprint);
+
+  // the command line, against a folder (the tests' target)
+  const s = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: s.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: s.dir });
+  const remote = path.join(s.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const human = { ...s.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const devpod2 = { ...human, XDG_CONFIG_HOME: path.join(s.dir, 'xdg-2') };
+  const devpod3 = { ...human, XDG_CONFIG_HOME: path.join(s.dir, 'xdg-3') };
+  const atf = (args, input, env = human) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd: s.dir, env, input: input ?? '' });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  // off until turned on: nothing asked, nothing there
+  assert.deepEqual([atf(['status', '--to', to]).enabled, fs.existsSync(path.join(remote, 'own'))], [false, false]);
+  assert.match(atf(['on', '--to', to], 'too short\ntoo short\n').err, /at least 12/);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\nsomething else\n').err, /not the same/);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n', s.env).err, /your person's own/, 'not an agent\'s, not a coordinator\'s');
+  const on = atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n');
+  assert.deepEqual([on.code, on.first], [0, true]);
+  const keyFile = path.join(s.dir, 'xdg-config', 'atf', 'backup.key');
+  assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600, 'only you read the key here');
+  const keyOf = (f) => JSON.parse(fs.readFileSync(f, 'utf8')).key;
+  const there = fs.readFileSync(path.join(remote, 'own', 'lea@example.test', 'key.json'), 'utf8');
+  assert.ok(!there.includes(keyOf(keyFile)), 'the key is not there, only locked');
+  assert.deepEqual([atf(['status']).enabled, atf(['status']).matches], [true, true]);
+  // a new devpod: the passphrase unlocks the same key
+  assert.match(atf(['on', '--to', to], 'not the passphrase\n', devpod2).err, /wrong passphrase/);
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\n', devpod2).first, false);
+  assert.equal(keyOf(path.join(s.dir, 'xdg-2', 'atf', 'backup.key')), keyOf(keyFile));
+  // a new passphrase: the old one no longer unlocks; devpods with the key go on, unasked
+  assert.equal(atf(['passphrase'], 'correct horse battery\nnew words for it\nnew words for it\n').code, 0);
+  assert.equal(atf(['status'], '', devpod2).matches, true);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\n', devpod3).err, /wrong passphrase/);
+  assert.equal(atf(['on', '--to', to], 'new words for it\n', devpod3).code, 0);
+  // off: nothing more goes; on again here asks nothing
+  assert.equal(atf(['off']).enabled, false);
+  assert.equal(atf(['on', '--to', to], '').first, false);
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('Postgres: backups are in tables nobody may read; only the functions reach them, each person their own', async (t) => {
+  const { startPg } = await import('./pg-server.mjs');
+  const pg = await startPg();
+  if (!pg) return t.skip('no PostgreSQL to run (Homebrew postgresql@16, or $ATF_TEST_PG_BIN)');
+  const { schemaSql } = await import('../src/remotes/postgres.mjs');
+  const { backupTarget, newKey, lockKey, unlockKey } = await import('../src/backup.mjs');
+  const targets = [];
+  try {
+    pg.psql(schemaSql());
+    pg.psql(schemaSql()); // safe to run again
+    pg.psql(`create role lea login password 'lea-pw'; create role greg login password 'greg-pw'; grant atf_team to lea, greg;
+      insert into atf_people values ('lea', 'lea@example.test', 'Lea'), ('greg', 'greg@example.test', 'Greg');`);
+    const as = async (user) => {
+      const x = await backupTarget('postgres', { pg: { host: '127.0.0.1', port: pg.port, database: 'postgres', user, ssl: 'require', token_command: `echo ${user}-pw` } });
+      targets.push(x);
+      return x;
+    };
+    const lea = await as('lea');
+    const greg = await as('greg');
+    assert.equal(await lea.getKey(), null, 'never set up');
+    const made = newKey('correct horse battery');
+    assert.equal(await lea.setKey(made.rec, null), true);
+    assert.equal(await lea.setKey(newKey('another one here').rec, null), false, 'set up once: not over it');
+    assert.deepEqual(unlockKey('correct horse battery', await lea.getKey()), made.key);
+    assert.equal(await greg.getKey(), null, 'Greg gets his own, not Lea\'s');
+    // a new passphrase: over the one it was, for the same key only
+    const re = lockKey('new words for it', made.key);
+    assert.equal(await lea.setKey(re, Buffer.from('not it')), false);
+    assert.equal(await lea.setKey(lockKey('new words for it', Buffer.alloc(32, 1)), made.rec.locked), false, 'another key: refused');
+    assert.equal(await lea.setKey(re, made.rec.locked), true);
+    assert.deepEqual(unlockKey('new words for it', await lea.getKey()), made.key);
+    // the tables themselves: nobody in the team reads or writes them, nor makes objects in public
+    const denied = (sql, user) => assert.throws(() => pg.psql(sql, user, `${user}-pw`), /permission denied/, sql);
+    denied('select * from atf_own_keys', 'greg');
+    denied("insert into atf_own_keys values ('lea@example.test', '', '', '{}', 'x')", 'greg');
+    denied('create function public.atf_person() returns text language sql as $$ select 1::text $$', 'greg');
+    denied('create table public.mine (x int)', 'greg');
+  } finally {
+    for (const x of targets) await x.close();
+    await pg.stop();
+  }
+});
+
 test('atf team check: the token, the connection, who you are, LISTEN/NOTIFY', async (t) => {
   const { startPg } = await import('./pg-server.mjs');
   const pg = await startPg();
