@@ -4972,6 +4972,56 @@ test('backing up a private plan: its log and documents synced encrypted, as a sh
   fs.rmSync(b.dir, { recursive: true, force: true });
 });
 
+test('restoring backed-up plans on a new devpod: listed by title after the passphrase, brought back with log and documents, backed up on from there', async () => {
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '', env = human, cwd = a.dir) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd, env, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  a.run(['add', 'Fee rules']);
+  a.run(['plan', 'update', '--title', 'Late fees']);
+  fs.mkdirSync(path.join(rootA, 'plans', plan, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(rootA, 'plans', plan, 'docs', 'design.md'), 'late after 30 days\n');
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  assert.equal(atf(['now']).plans[0].ok, true);
+
+  // a new devpod: nothing of it here, not even the key
+  const b = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
+  fs.writeFileSync(path.join(b, '.gitconfig'), '[user]\n\temail = lea@example.test\n');
+  const envB = { ...human, XDG_CONFIG_HOME: path.join(b, 'xdg'), GIT_CONFIG_GLOBAL: path.join(b, '.gitconfig'), ATF_REGISTRY: path.join(b, 'registry.json') };
+  const restore = (args, input = '') => atf(['restore', '--to', to, ...args], input, envB, b);
+  assert.match(restore([], 'not the passphrase\n').err, /wrong passphrase/);
+  assert.match(atf(['restore', '--to', to], 'correct horse battery\n', { ...envB, ATF_ROLE: 'coordinator' }, b).err, /your person's own/);
+  const listed = restore([], 'correct horse battery\n');
+  assert.deepEqual(listed.plans.map((x) => [x.id, x.title, x.here]), [[plan, 'Late fees', false]], 'by its title now, not as created');
+  assert.equal(atf(['status'], '', envB, b).enabled, true, 'the passphrase turned it on here');
+  assert.match(restore(['no-such-plan']).err, /no backed-up plan/);
+  const proj = path.join(b, 'work');
+  const r = restore([plan, '--dir', proj]);
+  assert.deepEqual([r.code, r.restored[0].dir], [0, proj]);
+  const show = (cwd, env) => JSON.parse(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan, '--json'], { cwd, env }).toString());
+  const st = show(proj, envB);
+  assert.deepEqual([st.title, Object.values(st.tasks).map((t) => t.title)], ['Late fees', ['Fee rules']]);
+  assert.equal(fs.readFileSync(path.join(proj, '.atf', 'plans', plan, 'docs', 'design.md'), 'utf8'), 'late after 30 days\n');
+  assert.match(restore([plan, '--dir', proj]).err, /here already/);
+  // backed up on from there: B writes, A gets it
+  execFileSync('node', [ATF, 'add', 'Written on B', '--plan', plan, '--json'], { cwd: proj, env: envB });
+  assert.equal(atf(['now', '--plan', plan], '', envB, proj).plans[0].pushed, 1);
+  assert.equal(atf(['now', '--plan', plan]).plans[0].fetched, 1);
+  assert.ok(Object.values(show(a.dir, human).tasks).some((t) => t.title === 'Written on B'));
+  fs.rmSync(a.dir, { recursive: true, force: true });
+  fs.rmSync(b, { recursive: true, force: true });
+});
+
 test('Postgres: backups are in tables nobody may read; only the functions reach them, each person their own', async (t) => {
   const { startPg } = await import('./pg-server.mjs');
   const pg = await startPg();
@@ -5006,7 +5056,7 @@ test('Postgres: backups are in tables nobody may read; only the functions reach 
     const denied = (sql, user) => assert.throws(() => pg.psql(sql, user, `${user}-pw`), /permission denied/, sql);
     // a plan's log through the functions: encrypted, numbered, each person's own
     const { backupRemote } = await import('../src/backup.mjs');
-    const ev = (id, title) => ({ id, ts: new Date().toISOString(), type: 'task.created', task: id, actor: { id: 'human' }, data: { title } });
+    const ev = (id, title) => ({ id, ts: new Date().toISOString(), plan: 'my-plan', type: 'task.created', task: id, actor: { id: 'human' }, data: { title } });
     const r = backupRemote(lea, made.key);
     const first = await r.push('my-plan', [ev('e1', 'One'), ev('e2', 'Two')], 0, { strict: true });
     assert.deepEqual(first.map((x) => x.seq), [1, 2]);
@@ -5014,6 +5064,9 @@ test('Postgres: backups are in tables nobody may read; only the functions reach 
     assert.equal(await r.push('my-plan', [ev('e4', 'Four')], 1, { strict: true }), null, 'strict: something was pushed since');
     assert.deepEqual((await r.pull('my-plan', 1)).map((e) => [e.seq, e.id, e.data.title]), [[2, 'e2', 'Two'], [3, 'e3', 'Three']]);
     assert.deepEqual(await backupRemote(greg, made.key).pull('my-plan', 0), [], 'Greg reaches only his own, even with the key');
+    const { backedUpPlans } = await import('../src/backup.mjs');
+    assert.deepEqual((await backedUpPlans(lea, made.key)).map((x) => [x.id, x.events]), [['my-plan', 3]], 'listed for restoring');
+    assert.deepEqual(await backedUpPlans(greg, made.key), []);
     const raw = pg.psql("select plan || ' ' || encode(data, 'escape') from atf_own_events");
     assert.ok(!raw.includes('my-plan') && !raw.includes('Three') && !raw.includes('task.created'), 'an admin sees no plan, no title');
     // documents: encrypted under an HMAC of their sha, each person's own

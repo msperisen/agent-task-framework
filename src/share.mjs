@@ -112,7 +112,8 @@ export function projectsDir() {
   } catch {}
   return path.resolve(d.replace(/^~(?=$|\/)/, os.homedir()));
 }
-const slug = (t) =>
+/** A folder name from a plan's title (its first words). */
+export const slug = (t) =>
   String(t || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')

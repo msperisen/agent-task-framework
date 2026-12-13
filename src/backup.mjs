@@ -16,6 +16,11 @@ import path from 'node:path';
 import { userConfigDir } from './config.mjs';
 import { readConfigFile, writeConfigFile } from './toml.mjs';
 import { dirRemote } from './remotes/dir.mjs';
+import { fold } from './core.mjs';
+import { docsDir, eventsPath, initRoot, planDir, registerRoot, resolveActor, scratchDir, setCurrentPlan, ROOT_NAME } from './store.mjs';
+import { syncShared } from './docsync.mjs';
+import { currentPerson } from './person.mjs';
+import { projectsDir, slug } from './share.mjs';
 
 // scrypt: memory-hard, so guessing a passphrase from the database's copy is slow
 export const KDF = { name: 'scrypt', N: 1 << 15, r: 8, p: 1 };
@@ -173,6 +178,13 @@ function dirTarget(base, person) {
       fs.mkdirSync(path.join(dir, 'plans'), { recursive: true });
       return events().push(plan, list, basedOn, { strict });
     },
+    async listOwn() {
+      reachable();
+      fs.mkdirSync(path.join(dir, 'plans'), { recursive: true });
+      return events()
+        .listPlans()
+        .map((x) => ({ plan: x.plan, events: x.events, at: null }));
+    },
     async putOwnBlob(id, buf) {
       reachable();
       const f = path.join(dir, 'blobs', id);
@@ -224,6 +236,10 @@ async function postgresTarget(cfg = {}) {
     async pushOwn(plan, list, basedOn, strict) {
       const r = await (await conn()).query('select atf_own_push($1, $2, $3::jsonb, $4) as stored', [plan, basedOn, JSON.stringify(list), !!strict]).catch(missing);
       return r.rows[0]?.stored ?? null;
+    },
+    async listOwn() {
+      const r = await (await conn()).query('select plan, events, at::text as at from atf_own_plans()').catch(missing);
+      return r.rows.map((x) => ({ plan: x.plan, events: Number(x.events), at: x.at }));
     },
     async putOwnBlob(id, buf) {
       await (await conn()).query('select atf_own_put_blob($1, $2::bytea)', [id, buf]).catch(missing);
@@ -348,4 +364,49 @@ export function setLeftOut(root, plan, off) {
 export function backedUp(root, plan) {
   const dir = path.join(root, 'plans', plan);
   return backupOn() && !fs.existsSync(path.join(dir, 'remote.json')) && !fs.existsSync(path.join(dir, 'away.json')) && !leftOut(root, plan);
+}
+
+// ---------------------------------------------------------------- restoring
+
+/**
+ * Your backed-up plans, read with the key: [{id, title, status, events, at, name}] (`name`:
+ * its HMAC name there). Each log is fetched and folded: the title it has now.
+ */
+export async function backedUpPlans(target, key) {
+  const out = [];
+  for (const x of await target.listOwn()) {
+    const box = await target.pullOwn(x.plan, 0);
+    let evs;
+    try {
+      evs = box.map((r) => ({ ...JSON.parse(unseal(key, b64(r.data)).toString('utf8')), seq: Number(r.seq) }));
+    } catch {
+      continue; // not under this key (cannot happen with one key per person): not listed
+    }
+    const id = evs.find((e) => e.plan)?.plan;
+    if (!id || nameOf(key, `plan:${id}`) !== x.plan) continue;
+    const st = fold(evs);
+    out.push({ id, title: st.title ?? id, status: st.status ?? null, events: evs.length, at: x.at ?? evs.at(-1)?.ts ?? null, name: x.plan });
+  }
+  return out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+}
+
+/**
+ * Bring backed-up plan `id` back on this devpod, as a private plan: into `dir` (a project:
+ * made one if it is not), else a new project named after it in your projects folder. Its
+ * log and documents, as joining a shared plan fetches them; backing it up goes on from
+ * there. Returns {root, dir, id, title, events}.
+ */
+export async function restorePlan(target, key, { id, title = null, dir = null, current = true }) {
+  const folder = path.resolve(dir ?? path.join(projectsDir(), slug(title ?? id) || id));
+  fs.mkdirSync(folder, { recursive: true });
+  const root = fs.existsSync(path.join(folder, ROOT_NAME)) ? path.join(folder, ROOT_NAME) : initRoot(folder);
+  if (fs.existsSync(eventsPath(root, id))) throw new Error(`${id} is here already: ${planDir(root, id)}`);
+  fs.mkdirSync(docsDir(root, id), { recursive: true });
+  const r = await syncShared(root, id, backupRemote(target, key), resolveActor({ id: 'human', role: 'human' }), currentPerson(root));
+  if (!r.ok) throw new Error(r.error);
+  if (!fs.existsSync(eventsPath(root, id))) throw new Error(`nothing of ${id} is backed up`);
+  fs.mkdirSync(scratchDir(root, id), { recursive: true });
+  registerRoot(root);
+  if (current) setCurrentPlan(root, id);
+  return { root, dir: folder, id, title: title ?? id, events: r.fetched ?? null };
 }

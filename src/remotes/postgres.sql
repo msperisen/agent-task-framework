@@ -216,6 +216,13 @@ revoke all on atf_own_blobs from public;
 revoke all on function atf_own_put_blob(text, bytea) from public;
 revoke all on function atf_own_get_blob(text) from public;
 grant execute on function atf_own_put_blob(text, bytea), atf_own_get_blob(text) to atf_team;
+-- your backed-up plans (by their HMAC names): how many events, the last one when
+create or replace function atf_own_plans() returns table (plan text, events bigint, at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select e.plan, max(e.seq), max(e.at) from atf_own_events e where e.person = atf_person() group by e.plan order by max(e.at) desc
+$$;
+revoke all on function atf_own_plans() from public;
+grant execute on function atf_own_plans() to atf_team;
 revoke all on atf_own_events from public;
 revoke all on function atf_own_push(text, bigint, jsonb, boolean) from public;
 revoke all on function atf_own_pull(text, bigint) from public;

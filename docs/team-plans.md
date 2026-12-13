@@ -475,6 +475,13 @@ and `atf_own_get_blob`), each named by an HMAC of its sha256 and encrypted, so d
 backs up a private plan's documents folder and recorded files as it shares a shared plan's,
 and writes them into the folder on another devpod with the plan. Nothing is held back as a
 possible secret (only its person reads it; the remote says so: `ownOnly`).
+Restoring (2026-12-13): `atf backup restore` lists your backed-up plans (`atf_own_plans`:
+their HMAC names; each log fetched, decrypted and folded: id, title as it is now, status,
+events), on a devpod without the key after the passphrase (which turns backing up on
+there); `atf backup restore <plan> | --all [--dir <folder>]` brings them back as private
+plans, in the folder or a new project in your projects folder, as joining a shared plan
+does (`syncShared` into an empty log: events and documents). Refused when it is here
+already, and for an agent. Task directories come back with `atf workspace <task>`.
 
 **Order:** the private tables and functions, and keys (on, passphrase, unlocking on a new
 devpod); the encrypting remote, and a private plan synced through it as a shared plan is
