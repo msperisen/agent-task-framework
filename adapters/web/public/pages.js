@@ -799,7 +799,62 @@ function filePage(tab, p) {
   else if (f.binary) body.append(h('p', { class: 'meta' }, 'A binary file: not shown.'));
   else if (md && rt.mode === 'rendered') body.append(renderMarkdown(f.text, { onLink: (href) => ctx.openFile(p, joinPath(tab.path, href)) }));
   else body.append(codeBlock(f.text, langOf(f.path), h));
+  // a search's hit (openFile's find): its terms marked; scrolled to it once (a redraw leaves the scroll as it is)
+  if (tab.find?.terms?.length && f?.text != null && !f.binary) {
+    markTerms(body, tab.find.terms);
+    if (rt.foundN !== tab.find.n) {
+      rt.foundN = tab.find.n;
+      requestAnimationFrame(() => goToHit(body, tab.find));
+    }
+  }
   return h('div', {}, head, body);
+}
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Every occurrence of `terms` (any case) in `root`'s text, in a <mark class="find">. */
+function markTerms(root, terms) {
+  const re = new RegExp(terms.map((t) => t.split(' ').map(reEsc).join('\\s+')).join('|'), 'gi');
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  for (let n = walk.nextNode(); n && nodes.length < 5000; n = walk.nextNode()) if (n.nodeValue.trim()) nodes.push(n);
+  let marks = 0;
+  for (const n of nodes) {
+    const v = n.nodeValue;
+    re.lastIndex = 0;
+    if (!re.test(v) || marks > 2000) continue;
+    re.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let at = 0;
+    for (const m of v.matchAll(re)) {
+      if (!m[0]) break;
+      frag.append(v.slice(at, m.index), h('mark', { class: 'find' }, m[0]));
+      at = m.index + m[0].length;
+      marks++;
+    }
+    frag.append(v.slice(at));
+    n.replaceWith(frag);
+  }
+}
+/** The hit `find` ({terms, line, text}) scrolled into the middle and flashed: in rendered Markdown the block that holds its line's words, in source its line. */
+function goToHit(body, find) {
+  const norm = (s) => s.toLowerCase().replace(/\]\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
+  const all = (s) => find.terms.every((t) => s.toLowerCase().replace(/\s+/g, ' ').includes(t));
+  let at = null;
+  const pre = body.querySelector('.code .src');
+  if (pre) {
+    const lh = parseFloat(getComputedStyle(pre).lineHeight) || 18;
+    const top = (find.line - 1) * lh - lh / 2;
+    at = [...pre.querySelectorAll('mark.find')].find((m) => m.offsetTop - pre.offsetTop >= top) ?? null;
+  } else {
+    const want = norm(String(find.text ?? '').replace(/…/g, '')).slice(0, 80);
+    const blocks = [...body.querySelectorAll('p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, dt, dd')];
+    const leaf = (xs) => xs.sort((a, b) => a.textContent.length - b.textContent.length)[0] ?? null;
+    at = (want && leaf(blocks.filter((b) => norm(b.textContent).includes(want)))) || blocks.find((b) => all(b.textContent)) || null;
+  }
+  at ??= body.querySelector('mark.find');
+  if (!at) return;
+  at.scrollIntoView({ block: 'center' });
+  at.classList.add('found');
+  setTimeout(() => at.classList.remove('found'), 1600);
 }
 /** A link in document `from` (project-relative) to `href`: the project-relative path. */
 export function joinPath(from, href) {

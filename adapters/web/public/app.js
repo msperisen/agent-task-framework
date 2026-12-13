@@ -610,15 +610,20 @@ const planKinds = (v) => ['plan', 'planlog', 'planchanges'].includes(v.kind) || 
 let fromPeek = false;
 document.addEventListener('pointerdown', (e) => (fromPeek = !!e.target.closest?.('#needs-peek')), true);
 const insp = () => (fromPeek && peek.isOpen() ? peek : drawer);
-const openTask = (p, task) => insp().open({ key: `task#${p.key}#${task}`, kind: 'task', pk: p.key, task }, { replace: taskKinds(insp().current() ?? {}) && insp().current()?.task === task });
-const openPlan = (p, kind = 'plan') => insp().open({ key: `${kind}#${p.key}`, kind, pk: p.key }, { replace: planKinds(insp().current() ?? {}) && insp().current()?.pk === p.key });
+const openTask = (p, task, o = {}) => insp().open({ key: `task#${p.key}#${task}`, kind: 'task', pk: p.key, task }, { replace: o.replace ?? (taskKinds(insp().current() ?? {}) && insp().current()?.task === task) });
+const openPlan = (p, kind = 'plan', o = {}) => insp().open({ key: `${kind}#${p.key}`, kind, pk: p.key }, { replace: o.replace ?? (planKinds(insp().current() ?? {}) && insp().current()?.pk === p.key) });
 const openLive = (p, task, ref = null) => {
   const cur = insp().current();
   const v = insp().open({ key: `live#${p.key}#${task}`, kind: 'live', pk: p.key, task, ...(ref ? { ref } : {}) }, { replace: !!cur && taskKinds(cur) && cur.task === task && cur.pk === p.key });
   if (ref && v.ref !== ref) (v.ref = ref), (v.rt.item = null), insp().refresh();
   return v;
 };
-const openFile = (p, path) => insp().open({ key: `file#${p.root}#${path}`, kind: 'file', pk: p.key, path });
+// a workspace's own page about a plan (or one of its tasks): `render(el)` draws it, again on each refresh;
+// one page in place of another (stepping through rows with keys), not a step each
+const openPage = (p, o) => insp().open({ key: `page#${p.key}#${o.id}`, kind: 'page', pk: p.key, task: o.task ?? null, title: o.title ?? '', render: o.render }, { replace: o.replace ?? insp().current()?.kind === 'page' });
+// {find: {terms, line, text}}: shown at that place (a search's hit), its terms marked
+let findN = 0;
+const openFile = (p, path, o = {}) => insp().open({ key: `file#${p.root}#${path}`, kind: 'file', pk: p.key, path, find: o.find ? { ...o.find, n: ++findN } : null }, { replace: !!o.replace });
 const openDiff = (p, task, file) => {
   const cur = insp().current();
   const tabbed = !file && cur && cur.pk === p.key && (task ? taskKinds(cur) && cur.task === task : planKinds(cur));
@@ -639,7 +644,8 @@ function headOf(v) {
   const t = v.task ? p?.st?.tasks[v.task] : null;
   if (t) for (const x of parentsOf(p, t)) crumbs.push({ label: `${x.id} ${x.title}`, run: () => openTask(p, x.id) });
   if (v.task) crumbs.push({ label: `${v.task} ${t?.title ?? ''}`, run: v.kind === 'task' ? null : () => openTask(p, v.task) });
-  if (v.kind === 'need') crumbs.push({ label: NEED_TITLE[v.snap?.kind] ?? 'Needs you' });
+  if (v.kind === 'need') crumbs.push({ label: v.snap ? needTitle(v, v.snap, p) : 'Needs you' });
+  if (v.kind === 'page' && v.title) crumbs.push({ label: v.title });
   if (v.kind === 'file') crumbs.push({ label: v.path });
   if (v.kind === 'diff' && v.file) crumbs.push({ label: v.file });
   if (v.kind === 'docvers') crumbs.push({ label: `${v.path} · versions` });
@@ -663,6 +669,13 @@ function headOf(v) {
       { label: 'Changes', on: v.kind === 'planchanges', run: viaItem(() => openPlan(p, 'planchanges')) },
       { label: 'Diff', on: v.kind === 'diff', run: viaItem(() => openDiff(p, null)) },
     ];
+  if (v.kind === 'page' && p?.st && t)
+    tabs = [
+      { label: v.title || 'Page', on: true, run: () => {} },
+      { label: 'Task', on: false, run: () => openTask(p, t.id, { replace: false }) },
+      ...(!t.children.length ? [{ label: 'Live', on: false, run: () => openLive(p, t.id) }] : []),
+      { label: 'Changes', on: false, run: () => openDiff(p, t.id) },
+    ];
   if (item) tabs.unshift({ label: 'This item', on: v.kind === 'need', run: () => v.kind !== 'need' && box.toItem(item.key) });
   const agent = p && t ? agentOf(p, t.owner) : null;
   const tools = agent && agent.role !== 'coordinator' ? [h('button', { class: 'btn', title: 'its agent’s terminal (g)', onclick: () => showTerminal(agent.handle, true) }, h('span', { class: `dot ${agent.status}` }), ` ${agent.name}`)] : [];
@@ -684,6 +697,14 @@ function renderView(v, el) {
   if (v.kind === 'newplan') return newPlanPage(v, el);
   const p = planByKey(v.pk);
   if (v.kind === 'need') return needPage(v, el);
+  if (v.kind === 'page') {
+    if (!v.render) return void el.replaceChildren(h('div', { class: 'empty' }, 'Open it again from its workspace.'));
+    try {
+      return void v.render(el);
+    } catch (e) {
+      return void el.replaceChildren(h('div', { class: 'empty' }, `This page failed: ${e.message}`));
+    }
+  }
   if ((v.kind === 'planlog' || v.kind === 'planchanges') && p?.st) {
     el.replaceChildren(h('div', { class: 'list' }, v.kind === 'planlog' ? logList(p) : changesList(p)));
     return;
@@ -717,7 +738,7 @@ function asTabOf(item, open) {
     openingVia = undefined;
   }
 }
-const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => (markOpen(), sawCurrent()), origin: openedFrom, beside: besideList, via: () => openingVia });
+const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => (markOpen(), sawCurrent(), tellDetails()), origin: openedFrom, beside: besideList, via: () => openingVia });
 // a list's width changed (its border dragged, a panel hidden, the window): the details stay beside it
 new ResizeObserver(() => drawer.place()).observe($('#cockpit'));
 for (const id of ['#plans', '#leftcol']) new ResizeObserver(() => drawer.place()).observe($(id));
@@ -734,6 +755,15 @@ function followCursor() {
 // own details stay as they are)
 const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent()), via: () => openingVia });
 /** The plan of what the details show now: looked at (its news read). */
+/** The shown workspace's atf.on('details') hears what the details show now (once per change). */
+let toldDetails = '';
+function tellDetails() {
+  const d = detailsNow();
+  const sig = JSON.stringify(d);
+  if (sig === toldDetails) return;
+  toldDetails = sig;
+  for (const w of wsDetailsFns) if (w.ws === ws.current()) try { w.fn(d); } catch (e) { console.warn(`atf: workspace ${w.ws} failed on details`, e); }
+}
 function sawCurrent() {
   if (!S.ov) return;
   const v = (peek.isOpen() && peek.current()) || (drawer.isOpen() && drawer.current());
@@ -750,19 +780,32 @@ const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows
 const editedFrom = new Map(); // an editor's session -> the session shown before it opened
 const wsPanels = [];
 const wsKeyHooks = new Map(); // workspace -> fn(e): atf.onKey (its prefix key: in its terminals, and on the page while it is shown)
+const wsInspector = new Map(); // workspace -> the element the details are docked in while it is shown (atf.inspector)
+const wsDetailsFns = []; // {ws, fn}: atf.on('details', fn): what the details show changed
+/** The details docked in the shown workspace's inspector column, or sliding in as everywhere else. */
+function syncDock() {
+  const el = wsInspector.get(ws.current());
+  drawer.dock(el?.isConnected ? el : null);
+}
+/** What the details show, for a workspace: {plan: key, task, kind} or null. */
+function detailsNow() {
+  const v = drawer.current();
+  return v ? { plan: v.pk ?? null, task: v.task ?? null, kind: v.kind } : null;
+}
 const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'V', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
-  onSwitch: () => (render(), terms.refit()),
+  onSwitch: () => (syncDock(), render(), terms.refit()),
   // the terminal panel as it was left in that workspace (docs/shells-design.md §1)
   onShown: (name) => termsFor(name),
   onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
-    for (const arr of [wsKeys, wsPrefixKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
+    for (const arr of [wsKeys, wsPrefixKeys, wsCommands, wsPanels, wsSettingsFns, wsDetailsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
     wsContext.delete(n);
     wsKeyHooks.delete(n);
+    if (wsInspector.delete(n)) syncDock();
     renderRail();
   },
   api: (name) => ({
@@ -781,12 +824,17 @@ const ws = createWorkspaces({
     pressing,
     afterPress,
     // 'change': the plans or agents changed; 'settings': one of its settings; 'shown': switched to it
-    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
+    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'details' ? typeof fn === 'function' && wsDetailsFns.push({ ws: name, fn }) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
     // its own settings (workspace.json "settings"): a project's for `scope: project` ones; secrets only true / false (set or not)
     settings: (root) => api(`ws-settings?${q({ name, ...(root ? { root } : {}) })}`).then((r) => r.settings),
     // act: the cockpit's own ways
-    openTask: (key, id) => planByKey(key) && openTask(planByKey(key), id),
-    openPlan: (key) => planByKey(key) && openPlan(planByKey(key)),
+    // {replace: true}: in place of what the details show, not a step back to it (stepping through tasks)
+    openTask: (key, id, o) => planByKey(key) && openTask(planByKey(key), id, o),
+    openPlan: (key, o) => planByKey(key) && openPlan(planByKey(key), 'plan', o),
+    // the details docked in `el` (a column of yours) while your workspace is shown; null: sliding in again
+    inspector: (el) => (el ? wsInspector.set(name, el) : wsInspector.delete(name), syncDock()),
+    // what the details show: {plan: key, task, kind} or null (atf.on('details', fn) when it changes)
+    details: detailsNow,
     showTerminal: (handle) => showTerminal(handle, true),
     act: (key, task, action, message) => api('action', { root: planByKey(key)?.root, plan: planByKey(key)?.id, action, task, message }),
     // add to the frame: search commands, its tab's badge
@@ -799,8 +847,27 @@ const ws = createWorkspaces({
       const p = planByKey(key);
       return p ? api(`changes?${q({ root: p.root, plan: p.id })}`) : Promise.resolve(null);
     },
-    openFile: (key, path) => planByKey(key) && openFile(planByKey(key), path),
+    // {find: {terms, line, text}}: at a search's hit (its terms marked, scrolled to it); {replace}
+    openFile: (key, path, o) => planByKey(key) && openFile(planByKey(key), path, o),
+    // people, as the cockpit names them (docs/team-plans.md): `human` is the writer's person
+    // (`person`: whose), an email their name, another person's agent `lea/…`; a shared plan's ⇄ chip
+    // (`team`: the plan's people when the page does not hold them, a closed plan's: atf.team on the server)
+    who: (key, id, person = null, team = null) => whoOf(planByKey(key)?.team ? planByKey(key) : { team }, id, person),
+    // a Needs-you item of the plan in the details, as Needs you opens it (its Answer, Take it,
+    // Settled…): {question: 'Q2'} | {conflict: 'C1'} | {taken: 'T4'}; the whole plan's (another
+    // person's, nobody's) too. false: none such (handled, or a plan the page does not hold)
+    openNeed: (key, m = {}) => {
+      const p = planByKey(key);
+      const it = p && [...itemsOf(p), ...(p.attention?.others ?? [])].find((x) => (m.question ? x.kind === 'plan-question' && x.question === m.question : m.conflict ? x.kind === 'conflict' && x.conflict === m.conflict : m.taken ? x.kind === 'taken' && x.task === m.taken : false));
+      return it ? (openItem(it, p), true) : false;
+    },
+    // muted by you (a shared plan, this browser): only what is addressed to you by name counts
+    muted: (key) => S.muted?.has(key) ?? false,
+    sharedChip: (key, team = null) => sharedChip(planByKey(key)?.team ? planByKey(key) : { team }) || null,
     openDiff: (key, task, file) => planByKey(key) && openDiff(planByKey(key), task, file),
+    // a page of the workspace's own in the details: {id, title, task?, render(el), replace?}; drawn again on each refresh, and on refreshPage()
+    openPage: (key, o) => planByKey(key) && (openPage(planByKey(key), o), true),
+    refreshPage: () => refreshIf((v) => v.kind === 'page'),
     // the cockpit's viewer: Markdown rendered (sanitized), code highlighted
     render: {
       markdown: (text, opts) => renderMarkdown(text, opts),
@@ -1488,7 +1555,7 @@ function newsOf(p) {
 }
 /** You looked at the plan: its news are read. */
 function sawPlan(p) {
-  if (!p?.key) return;
+  if (!p?.key || !p.attention) return; // a closed plan (its summary only until loaded): no news
   const had = newsOf(p);
   seenAt.set(p.key, Date.now());
   store.set('planSeen', Object.fromEntries(seenAt));
@@ -1826,6 +1893,9 @@ const NEED_TITLE = {
   finished: 'All tasks finished',
   'your-task': 'Your task',
 };
+/** A Needs-you item's title (its page's heading and its crumb): another person's or nobody's plan question says whose. */
+const needTitle = (v, it, p) =>
+  String(v.nkey).startsWith('o|') && it.kind === 'plan-question' ? (it.whose ? `A question for ${whoOf(p, it.whose)}` : 'A question for the team, nobody’s yet') : NEED_TITLE[it.kind] ?? it.kind;
 /** The details of a Needs-you item: what it is about, in full, with its actions. */
 function needPage(v, el) {
   const p = planByKey(v.pk);
@@ -1839,14 +1909,15 @@ function needPage(v, el) {
   const b = t ? briefOf(p, t.id) : null;
   const out = [];
   const sec = (title, ...kids) => h('section', { class: 'sec' }, h('h3', {}, title), ...kids);
-  out.push(h('h1', { class: 'need-h' }, h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'), other && it.kind === 'plan-question' ? (it.whose ? `A question for ${whoOf(p, it.whose)}` : 'A question for the team, nobody’s yet') : NEED_TITLE[it.kind] ?? it.kind));
+  out.push(h('h1', { class: 'need-h' }, h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'), needTitle(v, it, p)));
   out.push(
     h(
       'div',
       { class: 'facts' },
       // (what it is about: the tabs open it, Task or Plan)
       t ? h('span', {}, h('b', { class: 'mono' }, t.id), ' ', parentPath(p, t), t.title) : h('span', {}, `▣ ${planTitle(p)}`),
-      it.actor ? h('span', {}, `from ${it.actor === S.ov.human ? 'you' : it.actor}`) : '',
+      // (a shared plan: as the cockpit names people: `human` is the writer's person, a plan question's asker's)
+      it.actor ? h('span', {}, `from ${whoOf(p, it.actor, it.person ?? (it.kind === 'plan-question' ? p?.st?.fquestions?.[it.question]?.person : null) ?? null)}`) : '',
       it.ts ? h('span', {}, `${ago(it.ts)} ago`) : '',
     ),
   );
@@ -1860,7 +1931,7 @@ function needPage(v, el) {
     const fq = p?.st?.fquestions?.[it.question];
     const ref = (id) => (p.st.tasks[id] ? h('a', { onclick: () => openTask(p, id) }, h('b', { class: 'mono' }, id), ' ', p.st.tasks[id].title) : h('span', {}, h('b', { class: 'mono' }, id), ' ', p.st.fquestions?.[id]?.message ?? ''));
     const links = [...(fq?.links ?? []).map((l) => [l.rel, l.to]), ...(fq?.linked_from ?? []).map((l) => [`${l.rel} this:`, l.from])];
-    out.push(h('div', { class: 'card ask' }, prose(it.message, 'big'), h('p', { class: 'meta' }, `${it.question} · asked by ${it.actor ?? '?'} · ${ago(fq?.ts ?? it.ts)} ago`)));
+    out.push(h('div', { class: 'card ask' }, prose(it.message, 'big'), h('p', { class: 'meta' }, `${it.question} · asked by ${it.actor ? whoOf(p, it.actor, fq?.person ?? null) : '?'} · ${ago(fq?.ts ?? it.ts)} ago`)));
     if (links.length) out.push(sec('Links', h('div', { class: 'rows' }, links.map(([rel, id]) => h('div', { class: 'r' }, h('span', { class: 'dim' }, `${rel} `), ref(id))))));
   } else if ((it.kind === 'question' || it.kind === 'coordinator-question') && (q || it.message))
     out.push(h('div', { class: 'card ask' }, prose(q?.message ?? it.message, 'big'), q?.recommend ? h('p', {}, h('b', {}, 'Recommended: '), q.recommend) : '', q?.original ? h('p', { class: 'meta' }, `originally from ${q.original.actor}: ${q.original.message}`) : '', q ? h('p', { class: 'meta' }, `asked by ${q.asked_by ?? '?'} · ${ago(q.ts)} ago`) : ''));

@@ -22,6 +22,8 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
   // not in the browser's history, not remembered, no width toggle
   const views = new Map(); // key -> view {key, kind, ..., rt}; kept while in the stack
   let stack = []; // keys, the last shown
+  let docked = null; // the element it is docked in (dock()), or null: it slides in
+  const home = { parent: host.parentElement, next: host.nextSibling };
   const body = h('div', { class: 'dbody' });
   const bar = h('div', { class: 'dhead' });
   host.replaceChildren(h('div', { class: 'dgrip', title: 'drag: wider / narrower' }), bar, body);
@@ -109,6 +111,7 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
 
   /** Where the panel stands: beside the list it came from (`data-side=left`, `--d-left`), else on the right. */
   function place() {
+    if (docked) return void (delete host.dataset.side, delete host.dataset.from);
     const v = cur();
     const left = v?.from && v.from !== 'right' ? beside(v.from) : null;
     if (left == null) return void (delete host.dataset.side, delete host.dataset.from);
@@ -135,7 +138,7 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
         ]),
       ),
       ...(hd.tools ?? []),
-      !nav ? '' : h('button', { class: 'icon', title: document.body.classList.contains('dwide') ? 'back to its width (f)' : host.dataset.side ? 'wider: over everything right of the list; the terminal stays (f)' : 'over all the panels: more room to read; the terminal stays (f)', 'aria-pressed': String(document.body.classList.contains('dwide')), onclick: toggleWide }, '⤢'),
+      !nav || docked ? '' : h('button', { class: 'icon', title: document.body.classList.contains('dwide') ? 'back to its width (f)' : host.dataset.side ? 'wider: over everything right of the list; the terminal stays (f)' : 'over all the panels: more room to read; the terminal stays (f)', 'aria-pressed': String(document.body.classList.contains('dwide')), onclick: toggleWide }, '⤢'),
       h('button', { class: 'icon', title: 'close (esc)', onclick: close }, '×'),
       hd.tabs?.length || hd.status
         ? h(
@@ -197,6 +200,7 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
   // wide: over all the panels (Plans, Needs you, In flight), not only In flight; the terminal stays; remembered
   if (nav) document.body.classList.toggle('dwide', !!store.get('dwide', false));
   function toggleWide() {
+    if (docked) return; // in a workspace's column: as wide as that
     const on = document.body.classList.toggle('dwide');
     store.set('dwide', on);
     if (cur()) draw();
@@ -219,9 +223,28 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
     grip.addEventListener('pointerup', () => grip.removeEventListener('pointermove', move), { once: true });
   });
 
+  /**
+   * Docked in `el` (a workspace's inspector column, atf.inspector): the panel lives there,
+   * as wide as it, never sliding in; `null`: back where it was, sliding in again.
+   */
+  function dock(el) {
+    if (el === docked) return;
+    docked = el || null;
+    if (docked) {
+      docked.append(host);
+      host.dataset.docked = '';
+    } else {
+      home.parent.insertBefore(host, home.next?.parentNode === home.parent ? home.next : null);
+      delete host.dataset.docked;
+    }
+    if (cur()) draw();
+  }
+
   return {
     open,
     back,
+    dock,
+    docked: () => docked,
     close,
     refresh,
     restore,

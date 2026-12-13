@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fold, rollupStatus, findCycles } from '../src/core.mjs';
+import { fold, rollupStatus, findCycles, conflictSaid } from '../src/core.mjs';
 
 const ATF = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'atf.mjs');
 
@@ -603,6 +603,7 @@ test('tasks for the human: theirs to do, apart from what needs them now; a misfi
   run(['block', 'T1', '-m', 'please tell the payments team about the rounding bug'], w);
   run(['block', 'T1', '--for', 'human', '-m', 'please tell the payments team about the rounding bug']);
   assert.ok(run(['inbox', '--for', 'human']).some((i) => i.task === 'T1' && i.kind === 'question'));
+  assert.deepEqual(run(['show', 'T1']).history.filter((x) => x.to === 'blocked').map((x) => x.blocked), ['coordinator', 'human'], 'whom each wait was on (the Lanes)');
 
   // the coordinator reorganizes: a task for the human, the question becomes a wait on it
   const t3 = run(['add', 'Tell the payments team about the rounding bug', '--assign', 'human', '--desc', 'they own the ledger; ask them to check last week\'s refunds']).task;
@@ -6742,4 +6743,211 @@ test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and pa
   assert.ok(keyMatches({ key: '∫', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false }, k), 'by the physical key too');
   assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: true }, k));
   assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: false, altKey: false, metaKey: true, shiftKey: false }, k));
+});
+
+test('Plans workspace: the index row, the plan as the workspace reads it, outcomes, marks', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const n = (seq, kind, message, actor = 'lead') => ({ seq, ts: `2026-12-12T10:00:${String(seq).padStart(2, '0')}Z`, actor, kind, message });
+  const st = {
+    id: 'p1', title: 'Checkout', goal: 'One page', description: 'brief', status: 'active', status_message: null, coordinator: 'lead', last_seq: 30,
+    created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-12T10:00:30Z', total: 3, progress: 1 / 3,
+    counts: { todo: 1, in_progress: 1, blocked: 0, review: 0, done: 1, failed: 0, cancelled: 0 },
+    docs: ['.atf/plans/p1/docs/design.md'], order: ['T1', 'T1.1', 'T2'],
+    notes: [n(2, 'decision', 'one page'), n(3, 'seen', 'x'), n(20, 'checkpoint', 'half way')],
+    checkpoint: n(20, 'checkpoint', 'half way'),
+    tasks: {
+      T1: { title: 'API', status: 'in_progress', rollup_status: 'in_progress', children: ['T1.1'], depth: 0, notes: [], history: [], artifacts: [], steps: [] },
+      'T1.1': {
+        title: 'Cart', status: 'done', parent: 'T1', children: [], depth: 1, deps: [], steps: [{ n: 1, title: 'a', status: 'done', ts: 'x' }],
+        notes: [n(5, 'decision', 'no cache', 'backend'), n(6, 'checkpoint', 'nearly', 'backend')],
+        history: [{ seq: 4, ts: 't', type: 'status', from: 'todo', to: 'in_progress' }, { seq: 7, ts: 't', type: 'step' }, { seq: 8, ts: 't', type: 'status', from: 'in_progress', to: 'done', message: 'GET /checkout works' }],
+        artifacts: [{ seq: 9, kind: 'commit', ref: 'a41c9e2' }, { seq: 10, kind: 'maven', ref: '/x.log', cmd: 'mvn' }, { seq: 11, kind: 'log', ref: '/y', live: true }],
+      },
+      T2: { title: 'Page', status: 'blocked', blocked_for: 'human', children: [], depth: 0, deps: ['T1.1'], notes: [n(25, 'checkpoint', 'so far', 'frontend')], history: [{ seq: 26, ts: 't', type: 'status', from: 'in_progress', to: 'blocked', message: 'which layout?' }], artifacts: [] },
+    },
+  };
+  const row = P.indexRow(st, { root: '/r/.atf', project: 'shop', forYou: 2 });
+  assert.equal(row.key, '/r/.atf#p1');
+  assert.deepEqual([row.open, row.done, row.working, row.total, row.forYou, row.seq], [true, 1, 1, 3, 2, 30]);
+  assert.equal(P.indexRow({ ...st, status: 'completed' }, { root: '/r', project: 'shop' }).open, false, 'completed: closed');
+  const away = P.indexRow(st, { root: '/r', project: 'shop', forYou: 2, forYouNamed: 1, away: { at: '2026-12-12T10:00:00Z', freed: 10, dirs: [] } });
+  assert.deepEqual([away.open, away.away, away.forYouNamed], [false, { at: '2026-12-12T10:00:00Z', freed: 10 }, 1], 'put away: with the closed ones; what a muted plan counts');
+
+  const d = P.docPlan(st);
+  assert.deepEqual(d.notes.map((x) => x.kind), ['decision', 'checkpoint'], 'seen notes are not the plan’s');
+  assert.deepEqual(d.tasks['T1.1'].artifacts.map((a) => a.ref), ['a41c9e2'], 'runs and live logs are the live views’');
+  assert.deepEqual(d.tasks['T1.1'].history.map((h) => h.to), ['in_progress', 'done'], 'status changes only');
+  assert.equal(d.tasks.T1.rollup, 'in_progress');
+  assert.equal(d.docs[0], '.atf/plans/p1/docs/design.md');
+  assert.equal(d.shared, false, 'a private plan');
+  assert.equal(row.shared, false);
+  const sh = P.docPlan({ ...st, shared: { ts: 't' }, notes: [{ ...n(2, 'decision', 'one page'), person: 'lea@x.io' }], tasks: { ...st.tasks, T2: { ...st.tasks.T2, holder: 'lea@x.io', blocked_person: 'lea@x.io' } } });
+  assert.equal(sh.shared, true);
+  assert.deepEqual([sh.tasks.T2.holder, sh.tasks.T2.blocked_person, sh.tasks.T1.holder], ['lea@x.io', 'lea@x.io', null], 'who holds it, whose `human` its question is');
+  assert.equal(sh.notes[0].person, 'lea@x.io', 'whose agent wrote it');
+  assert.equal(P.timeline(sh).find((e) => e.kind === 'decision' && !e.task).person, 'lea@x.io', 'the timeline names it too');
+
+  assert.deepEqual(P.outcome(d.tasks['T1.1']), { kind: 'done', message: 'GET /checkout works', ts: 't' }, 'an ended task: its last word, not an earlier checkpoint');
+  assert.equal(P.outcome(d.tasks.T2).kind, 'blocked', 'a waiting task: its question');
+  assert.equal(P.outcome(d.tasks.T2).message, 'which layout?');
+  assert.equal(P.outcome({ status: 'in_progress', history: [], notes: [n(1, 'checkpoint', 'so far')] }).kind, 'checkpoint', 'at work: where it stands');
+  assert.equal(P.outcome(d.tasks.T1), null);
+
+  const ch = P.changedSince(d, 9);
+  assert.deepEqual([...ch.tasks].sort(), ['T2'], 'only what has news after seq 9 (T1.1’s commit at 9 was seen)');
+  assert.deepEqual([...ch.notes].sort((a, b) => a - b), [20, 25]);
+  assert.equal(P.changedSince(d, null).tasks.size, 0, 'never read: nothing marked');
+
+  const rows = [
+    { key: 'a', title: 'Beta', project: 'x', goal: '', id: 'a', open: true, progress: 0.5, updated_at: '2026-01-02', forYou: 0 },
+    { key: 'b', title: 'alpha', project: 'y', goal: 'search speed', id: 'b', open: false, progress: 1, updated_at: '2026-01-03', forYou: 0 },
+    { key: 'c', title: 'Gamma', project: 'x', goal: '', id: 'c', open: true, progress: 0.5, updated_at: '2026-01-01', forYou: 3 },
+  ];
+  assert.deepEqual(P.filterRows(rows).map((r) => r.key), ['a', 'c'], 'open by default');
+  assert.deepEqual(P.filterRows(rows, '', 'closed').map((r) => r.key), ['b']);
+  assert.deepEqual(P.filterRows(rows, 'SEARCH spe', 'all').map((r) => r.key), ['b'], 'every word, in the goal too, any case');
+  assert.deepEqual(P.sortRows(rows, 'activity').map((r) => r.key), ['b', 'a', 'c']);
+  assert.deepEqual(P.sortRows(rows, 'title', false).map((r) => r.key), ['b', 'a', 'c'], 'A to Z, case ignored');
+  assert.deepEqual(P.sortRows(rows, 'progress').map((r) => r.key), ['b', 'a', 'c'], 'ties keep their order');
+  assert.deepEqual(P.sortRows(rows, 'you').map((r) => r.key)[0], 'c');
+  // nothing moves on its own: a plan that changes keeps its place, a new one comes last, a gone one goes
+  const later = [{ ...rows[2], updated_at: '2026-02-01' }, rows[0], { key: 'd', title: 'Delta', project: 'x', goal: '', id: 'd', open: true, progress: 0, updated_at: '2026-01-05', forYou: 0 }];
+  assert.deepEqual(P.keepOrder(['b', 'a', 'c'], later, 'activity', true), ['a', 'c', 'd']);
+});
+
+test('Plans workspace: a part’s stats, the state filter, the timeline and the plan’s search', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const T = (id, o) => ({ id, title: id, description: '', acceptance: [], children: [], parent: null, deps: [], notes: [], history: [], artifacts: [], ...o });
+  const doc = {
+    notes: [{ seq: 2, ts: '2026-12-01T09:00:00Z', actor: 'lead', kind: 'decision', message: 'Kafka for events' }],
+    order: ['T1', 'T1.1', 'T1.2', 'T1.3', 'T2'],
+    tasks: {
+      T1: T('T1', { title: 'Data stores', children: ['T1.1', 'T1.2', 'T1.3'], status: 'in_progress' }),
+      'T1.1': T('T1.1', { title: 'Session store to Redis', parent: 'T1', status: 'done', description: 'Memcached goes',
+        history: [{ seq: 3, ts: '2026-12-02T10:00:00Z', actor: 'dba', from: 'todo', to: 'in_progress', message: null }, { seq: 6, ts: '2026-12-03T10:00:00Z', actor: 'dba', from: 'in_progress', to: 'done', message: 'Sessions in Redis 7' }],
+        artifacts: [{ seq: 5, ts: '2026-12-03T09:00:00Z', actor: 'dba', kind: 'commit', ref: 'c4e19a0', description: 'sessions moved' }] }),
+      'T1.2': T('T1.2', { title: 'Backups', parent: 'T1', status: 'review', reviewer: 'human', history: [{ seq: 7, ts: '2026-12-04T10:00:00Z', actor: 'dba', from: 'in_progress', to: 'review', message: 'runbook ready' }] }),
+      'T1.3': T('T1.3', { title: 'MySQL leftovers', parent: 'T1', status: 'cancelled' }),
+      T2: T('T2', { title: 'Payments', status: 'blocked', blocked_for: 'human', notes: [{ seq: 8, ts: '2026-12-05T10:00:00Z', actor: 'pay', kind: 'question', message: 'which IPs?' }] }),
+    },
+  };
+  assert.deepEqual(P.partStats(doc, 'T1'), { total: 2, done: 1, working: 0, waiting: 1, forYou: 1, failed: 0 }, 'its leaves, cancelled ones not counted');
+  assert.equal(P.partStats(doc, 'T2').forYou, 1, 'a leaf is its own part');
+  assert.deepEqual([...P.keepTasks(doc, 'all')].sort(), ['T1', 'T1.1', 'T1.2', 'T1.3', 'T2']);
+  assert.deepEqual([...P.keepTasks(doc, 'left')].sort(), ['T1', 'T1.2', 'T2'], 'what is not done, with the parts above it');
+  assert.deepEqual([...P.keepTasks(doc, 'done')].sort(), ['T1', 'T1.1']);
+  assert.deepEqual([...P.keepTasks(doc, 'waiting')].sort(), ['T1', 'T1.2', 'T2']);
+  assert.deepEqual([...P.keepTasks(doc, 'working')], [], 'nothing at work: nothing, not its parts either');
+  assert.deepEqual([...P.keepTasks({ ...doc, tasks: { ...doc.tasks, 'T1.3': { ...doc.tasks['T1.3'], status: 'in_progress' } } }, 'working')].sort(), ['T1', 'T1.3']);
+
+  // a shared plan: whose a question or review is, who holds what
+  const me = 'greg@x.io';
+  const team = { ...doc, shared: true, tasks: { ...doc.tasks,
+    T1: { ...doc.tasks.T1, holder: me },
+    'T1.1': { ...doc.tasks['T1.1'], holder: me },
+    'T1.2': { ...doc.tasks['T1.2'], holder: 'lea@x.io', reviewer_person: 'lea@x.io' },
+    T2: { ...doc.tasks.T2, holder: null, blocked_person: me },
+  } };
+  assert.equal(P.waitsForMe(team.tasks['T1.2'], me), false, 'another person\'s `human`: theirs, not yours');
+  assert.equal(P.waitsForMe(team.tasks['T1.2'], 'lea@x.io'), true);
+  assert.equal(P.waitsForMe(team.tasks.T2, me), true);
+  assert.equal(P.waitsForMe(team.tasks['T1.2']), true, 'nobody known: as before');
+  assert.equal(P.waitsForMe({ status: 'review', reviewer: me }, me), true, 'for your email');
+  assert.equal(P.partStats(team, 'T1', me).forYou, 0, 'Lea\'s review is not yours');
+  assert.equal(P.partStats(team, 'T1', 'lea@x.io').forYou, 1);
+  assert.deepEqual([...P.keepTasks(team, 'mine', me)].sort(), ['T1', 'T1.1'], 'what you hold, with the parts above');
+  assert.deepEqual([...P.keepTasks(team, 'mine', null)], [], 'nobody known: nothing is yours');
+  assert.deepEqual([...P.keepTasks(team, 'nobody', me)].sort(), ['T2'], 'not held and not ended: open to take (cancelled T1.3 is not)');
+
+  // the Team section: open plan questions, conflicts, your tasks taken over; yours first
+  const tq = { ...team,
+    questions: [
+      { id: 'Q1', seq: 20, ts: '2026-12-06T10:00:00Z', actor: 'w1', person: 'lea@x.io', message: 'fee cap?', for: null, status: 'open', answer: null },
+      { id: 'Q2', seq: 21, ts: '2026-12-07T10:00:00Z', actor: 'w2', person: 'lea@x.io', message: 'which bank?', for: me, status: 'open', answer: null },
+      { id: 'Q3', seq: 22, ts: '2026-12-07T11:00:00Z', actor: 'w2', person: 'lea@x.io', message: 'old fees?', for: 'lea@x.io', status: 'answered', answer: { seq: 23, ts: '2026-12-08T10:00:00Z', actor: 'human', person: 'lea@x.io', message: 'dropped in 2024' } },
+    ],
+    conflicts: [{ id: 'C1', item: 'T2', persons: ['lea@x.io', me], what: null, seq: 24, ts: '2026-12-08T11:00:00Z', actor: 'sync', status: 'open' }, { id: 'C2', item: 'T1', persons: [me], seq: 25, ts: 't', status: 'resolved' }],
+    tasks: { ...team.tasks, 'T1.1': { ...team.tasks['T1.1'], taken: { from: me, by: 'lea@x.io', ts: '2026-12-09T10:00:00Z' } } },
+  };
+  const ti = P.teamItems(tq, me);
+  assert.deepEqual(ti.map((x) => [x.kind, x.id, x.mine]), [['taken', 'T1.1', true], ['conflict', 'C1', true], ['question', 'Q2', true], ['question', 'Q1', false]], 'open ones only; yours first, newest first');
+  assert.equal(ti.find((x) => x.id === 'C1').task, 'T2');
+  assert.equal(P.teamItems({ ...tq, conflicts: [{ ...tq.conflicts[0], said: conflictSaid(tq.conflicts[0]) }] }, me).find((x) => x.id === 'C1').text, `T2 was changed by lea and ${me.split('@')[0]} at the same time (out of sync): check it is as it should be`, 'a conflict reads as Needs you says it');
+  assert.deepEqual(P.teamItems(tq, 'lea@x.io').map((x) => [x.id, x.mine]), [['C1', true], ['Q2', false], ['Q1', false]], 'Greg\'s question and Greg\'s taken task are not Lea\'s');
+  assert.equal(P.teamItems({ ...tq, questions: [{ ...tq.questions[0], for: 'human', person: me }], conflicts: [], tasks: team.tasks }, me)[0].mine, true, '`human`: the asker\'s person');
+  const tl2 = P.timeline(tq);
+  const team3 = (e) => /^(Q3|C1):/.test(e.text ?? '');
+  assert.deepEqual(tl2.filter(team3).map((e) => [e.kind, e.text, e.task]), [['conflict', 'C1: changed at once, out of sync', 'T2'], ['answered', 'Q3: dropped in 2024', null], ['question', 'Q3: old fees?', null]], 'plan questions asked and answered, conflicts (on their task), in the timeline');
+
+  const tl = P.timeline(doc);
+  assert.deepEqual(tl.map((e) => [e.task, e.kind]), [['T2', 'question'], ['T1.2', 'review'], ['T1.1', 'done'], ['T1.1', 'commit'], ['T1.1', 'started'], [null, 'decision']], 'newest first; started, ended, notes, commits');
+  assert.equal(tl.find((e) => e.kind === 'commit').ref, 'c4e19a0');
+
+  // the plan's full-text search: what a file of its folder is, a run's file, the terms
+  assert.deepEqual(['events.jsonl', 'docs/a/b.md', 'files/ab12', 'scratch/x.txt', 'live/runs/T1.2-1796312154165-tests.log', 'live/runs/T1-1-maven.baseline.json', 'state.json', 'live/dba.json'].map(P.sourceOf), ['log', 'docs', 'written', 'scratch', 'runs', null, null, null]);
+  assert.deepEqual(P.runOf('T4.3-1796312154165-tests.log'), { task: 'T4.3', ts: new Date(1796312154165).toISOString(), kind: 'tests' });
+  assert.equal(P.runOf('notes.log'), null);
+  assert.deepEqual(P.terms('Redis  "Session   STORE" redis "'), ['redis', 'session store'], 'words and "phrases", any case, once');
+  assert.deepEqual(P.wordsOf(['redis', 'session store']), ['redis', 'session', 'store']);
+  // a file: every term in its text or its name, anywhere in it; its lines with a word
+  const md = '# Cut-over runbook\n\n## Before\nLower the DNS TTL.\n\nCheck the session\nstore keys.\n';
+  assert.ok(P.fileMatches(md, 'runbook.md', P.terms('runbook dns')), 'words far apart: still the file');
+  assert.ok(P.fileMatches(md, 'docs/runbook.md', P.terms('runbook ttl')));
+  assert.ok(P.fileMatches(md, 'x.md', P.terms('"session store"')), 'a phrase across a line break');
+  assert.ok(!P.fileMatches(md, 'x.md', P.terms('dns kafka')), 'every term');
+  assert.deepEqual(P.lineHits(md, P.terms('runbook dns')), { lines: [{ line: 1, text: '# Cut-over runbook' }, { line: 4, text: 'Lower the DNS TTL.' }], total: 2 });
+  assert.deepEqual(P.lineHits(md, P.terms('"session store"'), { max: 1 }), { lines: [{ line: 6, text: 'Check the session' }], total: 2 }, 'a phrase’s words line by line; at most max, all counted');
+  const long = P.lineHits(`${'x '.repeat(200)}needle ${'y '.repeat(200)}`, ['needle'], { width: 40 }).lines[0].text;
+  assert.ok(long.startsWith('…') && long.endsWith('…') && long.includes('needle') && long.length <= 42, 'a long line cut around the word');
+  // the log: every event, newest first; its data's words (any depth), its task and writer, not its type
+  const ev = (seq, type, task, actor, data) => JSON.stringify({ seq, ts: `2026-12-0${seq}T10:00:00Z`, type, task, actor: { id: actor }, data });
+  const log = [ev(1, 'task.created', 'T1', 'lead', { title: 'Session store to Redis', acceptance: ['no shopper logged out'] }), ev(2, 'task.note', 'T1', 'dba', { message: 'Redis\ncluster mode', kind: 'decision' }), 'not json', ev(3, 'task.status', 'T2', 'pay', { to: 'done', message: 'IPs listed' }), ''].join('\n');
+  assert.deepEqual(P.logHits(log, P.terms('redis')).events.map((e) => [e.seq, e.type, e.task, e.actor, e.text]), [[2, 'task.note', 'T1', 'dba', 'Redis cluster mode'], [1, 'task.created', 'T1', 'lead', 'Session store to Redis']]);
+  assert.deepEqual(P.logHits(log, P.terms('logged out shopper')).events.map((e) => e.seq), [1], 'in a list in its data');
+  assert.deepEqual(P.logHits(log, P.terms('dba cluster')).events.map((e) => e.seq), [2], 'who wrote it');
+  assert.deepEqual(P.logHits(log, P.terms('T2')).events.map((e) => e.seq), [3], 'its task');
+  assert.equal(P.logHits(log, P.terms('task')).total, 0, 'not its type');
+  assert.deepEqual(P.logHits(log, P.terms('"redis cluster"')).events.map((e) => e.seq), [2], 'a phrase over the words, not the JSON (a line break escaped there)');
+  assert.deepEqual(P.logHits(log, P.terms('redis'), { max: 1 }), { events: [P.logHits(log, P.terms('redis')).events[0]], total: 2 });
+  assert.deepEqual(P.logHits(log, []), { events: [], total: 0 });
+});
+
+test('Plans workspace: the Lanes, where the time went', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const H = 3600e3;
+  const T = (h) => new Date(Date.UTC(2026, 11, 1) + h * H).toISOString();
+  const task = (id, x) => ({ id, title: id, status: 'todo', parent: null, children: [], depth: 0, reviewer: null, history: [], activity: [], moves: [], created_at: T(0), ...x });
+  const st = (seq, h, from, to, more = {}) => ({ seq, ts: T(h), actor: 'w', from, to, message: null, ...more });
+  const doc = {
+    status: 'active', created_at: T(0), updated_at: T(9), order: ['P', 'A', 'B', 'C'],
+    tasks: {
+      P: task('P', { children: ['A', 'B'] }),
+      // A: waits 1 h, works 1-3 (nothing written 1-2.5: quiet 1.5 h), blocked on you 3-5, works 5-6, in review by you 6-8, done
+      A: task('A', { parent: 'P', depth: 1, reviewer: 'human', history: [st(1, 1, 'todo', 'in_progress'), st(2, 3, 'in_progress', 'blocked', { blocked: 'human' }), st(3, 5, 'blocked', 'in_progress'), st(4, 6, 'in_progress', 'review'), st(5, 8, 'review', 'done')], activity: [T(2.5), T(5.5)], moves: [{ ts: T(0), type: 'assigned', to: 'w' }, { ts: T(4), type: 'held', to: 'greg@x.io', from: 'lea@x.io' }] }),
+      // B: still at work since 2, nothing written: quiet until now (10)
+      B: task('B', { parent: 'P', depth: 1, history: [st(6, 2, 'todo', 'in_progress')] }),
+      // C: never started
+      C: task('C', { created_at: T(4) }),
+    },
+  };
+  const L = P.lanes(doc, Date.parse(T(10)));
+  const A = L.rows.A;
+  assert.deepEqual(A.segs.map((g) => [g.state, g.who, (g.to - g.from) / H]), [['waiting', null, 1], ['working', null, 2], ['blocked', 'human', 2], ['working', null, 1], ['review', 'human', 2]]);
+  assert.deepEqual(A.end && [A.end.state, (A.end.at - A.from) / H], ['done', 8], 'ends where it was done');
+  assert.deepEqual(A.quiet.map((q) => [(q.from - A.from) / H, (q.to - q.from) / H]), [[1, 1.5]], 'quiet: at work, nothing written for more than 30 min');
+  assert.deepEqual({ w: A.stats.working / H, b: A.stats.blocked / H, r: A.stats.review / H, wait: A.stats.waiting / H, lead: A.stats.lead / H, cycle: A.stats.cycle / H }, { w: 3, b: 2, r: 2, wait: 1, lead: 8, cycle: 7 });
+  assert.deepEqual(A.moves.map((m) => m.type), ['held'], 'changes of hands, not its first assignee');
+  const B = L.rows.B;
+  assert.ok(B.segs.at(-1).open && B.quiet.at(-1).open && (B.quiet.at(-1).to - B.quiet.at(-1).from) / H === 8, 'still at work: open to now, quiet to now');
+  assert.equal(L.rows.C.stats.started, false);
+  assert.equal(L.rows.C.stats.waiting / H, 6, 'not started: waiting until now');
+  assert.deepEqual([L.rows.P.group, (L.rows.P.to - L.rows.P.from) / H], [true, 10], 'a part spans its tasks');
+  assert.deepEqual(L.top.working.map((x) => [x.id, x.ms / H]), [['B', 8], ['A', 3]], 'longest at work first');
+  assert.deepEqual(L.top.waiting.map((x) => x.id), ['C', 'B', 'A']);
+  assert.equal(L.totals['blocked-human'] / H, 2);
+  assert.equal(L.totals['review-human'] / H, 2);
+  // a closed plan ends when it was last written to, not now
+  assert.equal(P.lanes({ ...doc, status: 'completed' }, Date.parse(T(50))).end, Date.parse(T(9)));
+  assert.equal(P.span(3 * H + 5 * 60e3), '3 h 05');
+  assert.equal(P.span(50 * H), '2 d 2 h');
 });

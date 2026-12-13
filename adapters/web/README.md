@@ -199,7 +199,7 @@ shown and the terminal.
 - **The details, wider** (`f` or ⤢): over all the panels, or beside a list over everything
   right of it (the list stays); the terminal stays.
 
-## Workspaces: Files, Shells, Kubernetes, and your own
+## Workspaces: Files, Shells, Kubernetes, Plans, and your own
 
 Next to the cockpit, the top bar has **workspaces**, each a view of its own (`ctrl+alt+1…9`,
 or `?ws=<name>` in the URL); the top bar, the rail on the left, Needs you, the details and
@@ -231,6 +231,22 @@ leave it in each.
   it. A file's tab dragged onto another pane moves it there: onto its tabs (before the one
   marked) or its middle, or near an edge for a new pane on that side (a pane left without
   tabs closes); a file dragged from the tree opens where it is dropped. Kept per project or folder, in this browser.
+- **Plans:** for plans too big to keep in your head ([docs/plans-workspace-design.md](../../docs/plans-workspace-design.md)).
+  Left, every plan (open, closed or all; `i` filters; sorted by activity, progress, what
+  waits for you, title or project, as you pick: a plan that changes keeps its place, a dot
+  marks what changed since you last read it). Middle, the plan picked: its state and where
+  it stands, then the **Overview**, its tasks folded to their parts, each with its progress
+  and what is at work or waiting (`l` / `h` unfold and fold, `e` all; All / Left / At work / Waiting /
+  Done; a shared plan also Mine / Nobody's, each task saying who holds it, people named as
+  everywhere in the cockpit, and above its tasks a Team section: open plan questions,
+  conflicts, your tasks taken over, each opening as in Needs you), or the **Timeline** (`t`): what happened by day, newest first (started, handed in,
+  done with its words, decisions, questions, commits), or the **Lanes** (`w`): where the time went, each task's time waiting to start, at work, blocked (on whom), in review and quiet at work on a time axis, with the longest of each above (the whole plan or its last 7 days, 24 h, 3 h), or **Search** (`/`): everything in
+  the plan, full text: its log (every event), its documents, the files its agents wrote,
+  its scratch folder and its runs' output, by source with counts; every word in a file or
+  an event, any case, `"quotes"` for a phrase; a hit opens on the right at its line, the
+  words marked. ripgrep (`rg`) is used when installed. Right, the **inspector**: the details
+  docked there, following the cursor (`j k`, a click); drag its edge to size it. Without room
+  for three columns the details slide in as elsewhere. `J K` the plans, `p` open / closed / all.
 - **Shells:** terminals arranged as in herdr ([docs/shells-design.md](../../docs/shells-design.md)):
   spaces on the left, tabs along the top, panes in a tab, a terminal in each. The **Agents**
   space comes first and stays: the cockpit's terminals laid out for you, a tab per plan (its
