@@ -4941,6 +4941,9 @@ test('backing up a private plan: its log and documents synced encrypted, as a sh
   a.run(['add', 'On devpod A', '--plan', plan]);
   b.run(['add', 'On devpod B', '--plan', plan]);
   assert.equal(atf(['now', '--plan', plan]).plans[0].ok, true);
+  // a plan named by its id without the random end, or as a word; one not here is said so
+  assert.equal(atf(['now', plan.replace(/-[0-9a-f]{4}$/, '')]).plans[0].plan, plan);
+  assert.match(atf(['now', '--plan', 'no-such-plan']).err, /no plan no-such-plan in this project/);
   const nb = atf(['now', '--plan', plan], '', humanB, b.dir);
   assert.equal(nb.plans[0].ok, true);
   assert.equal(nb.plans[0].fetched, 1, 'B got A\'s');

@@ -194,7 +194,7 @@ Setup / plans
   atf backup restore [<plan> | --all] [--dir <folder>]
                                         your backed-up plans (on a new devpod: your passphrase
                                         first); one or all brought back as private plans
-  atf backup now | off <plan> | on <plan>
+  atf backup now [<plan>] | off <plan> | on <plan>
                                         back up now (the sync process does it all along); a
                                         plan left out, or taken in again
   atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
@@ -2065,11 +2065,18 @@ const commands = {
     const to = FLAGS.to || backupSettings().to || 'postgres';
     const person = keyPerson(to) ?? currentPerson(process.cwd())?.email ?? null; // as turned on, else you here
     const root = findRoot();
+    // a plan as named: its id, or its id without the random end when only one has it
+    const planHere = (name) => {
+      const ids = listPlanIds(root);
+      if (ids.includes(name)) return name;
+      const like = ids.filter((id) => id.replace(/-[0-9a-f]{4}$/, '') === name);
+      if (like.length === 1) return like[0];
+      die(like.length ? `${name}: more than one plan (${like.join(', ')}): name one by its id` : `no plan ${name} in this project (${root}): ${ids.length ? `its plans: ${ids.join(', ')}` : 'it has none'}`);
+    };
     // a plan named: left out, or taken in again (its own backup.json)
     if ((sub === 'on' || sub === 'off') && pos[0]) {
       if (!root) die('not in an ATF project');
-      const id = pos[0];
-      if (!listPlanIds(root).includes(id)) die(`no plan ${id} here`);
+      const id = planHere(pos[0]);
       if (isShared(root, id)) die(`${id} is shared: the team's database holds it already, it is not backed up`);
       setLeftOut(root, id, sub === 'off');
       return out({ ok: true, plan: id, leftOut: sub === 'off' }, sub === 'off' ? `${id} is left out of backing up: nothing more of it goes (what is backed up stays)` : `${id} is backed up again${backupOn() ? '' : ' (when backing up is on: atf backup on)'}`);
@@ -2119,7 +2126,8 @@ const commands = {
       const key = keyHere(to);
       if (!key) die('no key on this devpod: atf backup on (asks for your passphrase)');
       if (!root) die('not in an ATF project');
-      const ids = FLAGS.plan ? [FLAGS.plan] : listPlanIds(root).filter((id) => backedUp(root, id));
+      const named = FLAGS.plan || pos[0];
+      const ids = named ? [planHere(named)] : listPlanIds(root).filter((id) => backedUp(root, id));
       const target = await backupTarget(to, { person }).catch((e) => die(e.message));
       const remote = backupRemote(target, key);
       const res = [];
