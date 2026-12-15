@@ -1052,6 +1052,7 @@ function renderTask(t, state) {
 function renderEvent(e) {
   const d = e.data || {};
   if (e.type.startsWith('question.')) return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold(e.type)} ${d.id} ${[d.for !== undefined ? `for ${d.for ? shown(d.for) : 'nobody'}` : null, d.links?.length ? d.links.map((l) => `${l.rel} ${l.to}`).join(', ') : null, d.relayed ? `the human: “${d.relayed.quote}”` : null, d.message].filter(Boolean).join(' · ')}`;
+  if (e.type === 'plan.doc_written') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('wrote the document')} ${d.path}${d.task ? ` ${dim(`for ${d.task}`)}` : ''}`;
   if (e.type === 'plan.file') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('wrote')} ${d.rel ?? d.path} ${dim(`${d.size} bytes${d.tool ? ' · ' + d.tool : ''}`)}`;
   if (e.type === 'plan.review') return `${dim(`#${e.seq} ${e.ts.slice(11, 19)}`)} ${cyan(shown(e.actor?.id, e.actor?.person))} ${bold('review submitted')} ${d.summary ?? ''}`;
   const upd = e.type === 'task.updated' ? Object.entries(d).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(',') : typeof v === 'object' && v ? JSON.stringify(v) : v}`).join(' ') : null;

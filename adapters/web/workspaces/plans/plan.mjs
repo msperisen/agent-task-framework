@@ -103,6 +103,17 @@ export function docPlan(st, { said = null } = {}) {
     progress: st.progress ?? 0,
     counts: st.counts ?? {},
     docs: st.documents ?? st.docs ?? [],
+    // a shared plan's documents in its folder: how many versions, the last (who, when)
+    docvers: Object.fromEntries(Object.entries(st.docvers ?? {}).map(([k, v]) => {
+      const l = v.at(-1);
+      return [k, { n: v.length, ts: l.ts, actor: l.actor ?? null, person: l.person ?? null, deleted: !!l.deleted }];
+    })),
+    // who wrote a plan document, for which task (src/writes.mjs, plan.doc_written)
+    docwrites: Object.fromEntries(Object.entries(st.docwrites ?? {}).map(([k, v]) => [k, v.map((w) => ({ ts: w.ts, actor: w.actor, person: w.person ?? null, task: w.task ?? null }))])),
+    // what agents wrote outside the code (src/writes.mjs, plan.file): who, when (no content)
+    written: Object.values(st.files ?? {}).map((f) => ({ path: f.rel ?? f.path, abs: f.path, versions: f.versions.map((v) => ({ ts: v.ts, actor: v.actor, person: v.person ?? null })) })),
+    // a coordinator's own questions to its person (not the team's: their conversation)
+    asked: (st.forder ?? []).map((id) => st.fquestions?.[id]).filter((q) => q?.own).map((q) => ({ id: q.id, ts: q.ts, actor: q.actor, person: q.person ?? null, message: q.message, answer: q.answer ? { ts: q.answer.ts, actor: q.answer.actor, person: q.answer.person ?? null, message: q.answer.message } : null })),
     notes: (st.notes ?? []).filter((n) => n.kind !== 'seen').map(note),
     // the team's (docs/team-plans.md): plan questions (not a coordinator's own to its person:
     // their conversation), conflicts from writing out of sync
@@ -522,4 +533,152 @@ function cut(s, ts, width) {
   const at = Math.min(...ts.map((w) => x.indexOf(w)).filter((i) => i >= 0), s.length);
   const from = Math.max(0, Math.min(at - Math.floor(width / 3), s.length - width));
   return `${from > 0 ? '…' : ''}${s.slice(from, from + width)}${from + width < s.length ? '…' : ''}`;
+}
+
+// ---- the Documents view (docs/plans-workspace-design.md): every document of a plan, with
+// the tasks that wrote or changed it, attached it, or named it in what they said
+
+export const DOC_EXT = 'md|markdown|txt|adoc|asciidoc|rst|org|html?|pdf|docx?|odt|pptx?|xlsx?|csv|drawio|svg|puml|mmd';
+const PATH_RE = new RegExp(`(?:^|[\\s\`'"(\\[<])((?:~|\\.{1,2})?(?:/?[\\w.@+-]+/)*[\\w@+-][\\w.@+-]*\\.(?:${DOC_EXT}))(?=$|[\\s\`'")\\]>,;:!?]|\\.(?:\\s|$))`, 'gi');
+
+/** Where something was said in the plan: its text, the task it belongs to (or null), who and when, what it is. */
+export function sayings(doc) {
+  const out = [];
+  const HOW = { review: 'hand-in', done: 'done', failed: 'failure', cancelled: 'cancelled', blocked: 'question' };
+  for (const id of doc.order) {
+    const t = doc.tasks[id];
+    for (const h of t.history) if (h.message) out.push({ text: h.message, task: id, ts: h.ts, actor: h.actor, person: h.person ?? null, what: HOW[h.to] ?? 'status' });
+    for (const n of t.notes) out.push({ text: n.message, task: id, ts: n.ts, actor: n.actor, person: n.person ?? null, what: n.kind === 'decision' ? 'decision' : n.kind === 'checkpoint' ? 'checkpoint' : 'note' });
+    for (const a of t.artifacts) if (a.description) out.push({ text: a.description, task: id, ts: a.ts, actor: a.actor, person: a.person ?? null, what: 'artifact' });
+  }
+  const PLAN = { reply: 'coordinator reply', checkpoint: 'checkpoint', decision: 'decision' };
+  for (const n of doc.notes) out.push({ text: n.message, task: null, ts: n.ts, actor: n.actor, person: n.person ?? null, what: PLAN[n.kind] ?? 'plan note' });
+  for (const q of [...(doc.questions ?? []), ...(doc.asked ?? [])]) {
+    out.push({ text: q.message, task: null, ts: q.ts, actor: q.actor, person: q.person ?? null, what: `question ${q.id}`, q: q.id });
+    if (q.answer) out.push({ text: q.answer.message, task: null, ts: q.answer.ts, actor: q.answer.actor, person: q.answer.person ?? null, what: `answer to ${q.id}`, q: q.id });
+  }
+  return out.filter((x) => x.text);
+}
+
+/** The paths of documents named in what was said (as written: relative, ./, ~/ or absolute), each once. */
+export function mentionedPaths(doc) {
+  const seen = new Set();
+  for (const s of sayings(doc)) for (const m of String(s.text).matchAll(PATH_RE)) seen.add(m[1].replace(/^\.\//, ''));
+  return [...seen];
+}
+
+/**
+ * The task an actor worked on at `ts`: the one leaf assigned to it, or of several the one it
+ * worked on then (started before, not finished before). null: a coordinator, a person.
+ */
+export function taskOfActor(doc, actor, ts) {
+  if (!actor) return null;
+  const mine = doc.order.map((id) => doc.tasks[id]).filter((t) => !t.children.length && t.assignee === actor);
+  if (mine.length <= 1) return mine[0]?.id ?? null;
+  const at = mine.filter((t) => (!t.started_at || t.started_at <= ts) && (!t.finished_at || t.finished_at >= ts));
+  return (at.length ? at : mine).at(-1).id;
+}
+
+/**
+ * Every document of the plan, newest change first: {path, name, group: plan | written |
+ * mentioned, listed, folder, files: the server's {path: {mtime, size}} (what exists), last:
+ * {ts, actor, person}, versions (a shared plan's), by: [{task, how: created | changed |
+ * attached | mentioned, what?, ts, actor, person}]}. `files[p]`: the file as found on disk
+ * (null: not there); a mentioned path that is no file of the project is left out.
+ */
+export function documents(doc, files = {}) {
+  const folder = `.atf/plans/${doc.id}/docs/`;
+  const map = new Map();
+  const add = (path, group) => {
+    if (!map.has(path)) map.set(path, { path, name: path.startsWith(folder) ? path.slice(folder.length) : path, group, listed: false, folder: path.startsWith(folder), file: files[path] ?? null, versions: 0, by: [], last: null });
+    return map.get(path);
+  };
+  for (const d of doc.docs ?? []) add(d, 'plan').listed = !d.startsWith(folder);
+  for (const w of doc.written ?? []) {
+    const e = add(w.path, map.has(w.path) ? map.get(w.path).group : 'written');
+    w.versions.forEach((v, i) => e.by.push({ task: taskOfActor(doc, v.actor, v.ts), how: i ? 'changed' : 'created', ts: v.ts, actor: v.actor, person: v.person }));
+  }
+  for (const [p, ws] of Object.entries(doc.docwrites ?? {})) {
+    const e = map.get(p) ?? add(p, 'plan');
+    ws.forEach((w, i) => e.by.push({ task: w.task ?? taskOfActor(doc, w.actor, w.ts), how: i || e.by.length ? 'changed' : 'created', ts: w.ts, actor: w.actor, person: w.person }));
+  }
+  for (const [name, v] of Object.entries(doc.docvers ?? {})) {
+    const e = map.get(folder + name);
+    if (e) e.versions = v.n;
+  }
+  // attached (atf artifact T3 docs/x.md): by its path
+  const known = () => [...map.values()];
+  const find = (ref) => {
+    const r = String(ref).replace(/^\.\//, '');
+    return map.get(r) ?? known().find((e) => e.name === r || e.path.endsWith('/' + r) || (files[r]?.as && e.path === files[r].as)) ?? null;
+  };
+  for (const id of doc.order)
+    for (const a of doc.tasks[id].artifacts)
+      if (a.kind === 'file' && new RegExp(`\\.(?:${DOC_EXT})$`, 'i').test(a.ref)) {
+        const e = find(a.ref) ?? (files[a.ref]?.as ? map.get(files[a.ref].as) ?? Object.assign(add(files[a.ref].as, 'mentioned'), { file: files[a.ref] }) : null);
+        if (e) e.by.push({ task: id, how: 'attached', ts: a.ts, actor: a.actor, person: a.person ?? null });
+      }
+  // named in what was said: by path, by its name in the folder, by a file name only one document has
+  const base = (p) => p.split('/').pop();
+  const bases = new Map();
+  for (const e of known()) bases.set(base(e.path), bases.has(base(e.path)) ? null : e);
+  for (const s of sayings(doc)) {
+    const hits = new Set();
+    for (const m of String(s.text).matchAll(PATH_RE)) {
+      const r = m[1].replace(/^\.\//, '');
+      let e = find(r) ?? (base(r).length >= 6 ? bases.get(base(r)) : null);
+      if (!e && files[r]?.as) e = map.get(files[r].as) ?? Object.assign(add(files[r].as, 'mentioned'), { file: files[r] });
+      if (e) hits.add(e);
+    }
+    for (const e of hits) e.by.push({ task: s.task, how: 'mentioned', what: s.what, ts: s.ts, actor: s.actor, person: s.person, ...(s.q ? { q: s.q } : {}) });
+  }
+  for (const e of map.values()) {
+    e.file = files[e.path] ?? e.file;
+    e.by.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+    const w = e.by.filter((b) => b.how !== 'mentioned').at(-1);
+    const mt = e.file?.mtime ? new Date(e.file.mtime).toISOString() : null;
+    e.last = w && (!mt || w.ts >= mt) ? { ts: w.ts, actor: w.actor, person: w.person } : mt ? { ts: mt, actor: null, person: null } : e.by.at(-1) ? { ts: e.by.at(-1).ts, actor: null, person: null } : null;
+  }
+  const order = { plan: 0, written: 1, mentioned: 2 };
+  return [...map.values()].sort((a, b) => order[a.group] - order[b.group] || String(b.last?.ts ?? '').localeCompare(String(a.last?.ts ?? '')) || a.name.localeCompare(b.name));
+}
+
+/**
+ * The plan's tasks that every term of `ts` (terms()) matches: its id (T3: T3 and its parts
+ * T3.1…, not T31), title, description, criteria, steps, who works on it or holds it
+ * (`names(t)`: how people are named), what it came to. Best first: an id, then the title.
+ * [{id, on: 'id' | 'title' | 'description' | 'criteria' | 'steps' | 'people' | 'outcome'}].
+ */
+export function findTasks(doc, ts, names = () => []) {
+  if (!ts.length) return [];
+  const idTerm = (w) => /^t\d+(\.\d+)*$/.test(w);
+  const out = [];
+  for (const id of doc.order) {
+    const t = doc.tasks[id];
+    const lid = id.toLowerCase();
+    const parts = {
+      title: t.title,
+      description: t.description,
+      criteria: (t.acceptance ?? []).map((a) => (typeof a === 'string' ? a : a.text ?? a.title ?? '')).join(' '),
+      steps: (t.steps ?? []).map((s) => s.title).join(' '),
+      people: names(t).filter(Boolean).join(' '),
+      outcome: t.history?.at(-1)?.message ?? '',
+    };
+    const low = Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, String(v ?? '').toLowerCase().replace(/\s+/g, ' ')]));
+    let byId = false;
+    const ok = ts.every((w) => {
+      if (idTerm(w)) return (lid === w || lid.startsWith(w + '.')) && (byId = true);
+      return Object.values(low).some((x) => x.includes(w));
+    });
+    if (!ok) continue;
+    const on = byId ? 'id' : ['title', 'description', 'criteria', 'steps', 'people', 'outcome'].find((k) => ts.some((w) => !idTerm(w) && low[k].includes(w)));
+    out.push({ id, on });
+  }
+  const rank = { id: 0, title: 1, people: 2, description: 3, criteria: 4, steps: 5, outcome: 6 };
+  return out.sort((a, b) => rank[a.on] - rank[b.on]);
+}
+
+/** What a document's filter matches: its path, and who did what to it (task ids and titles, people, where it was named). */
+export function docText(d, doc, whoOf = (a) => a ?? '') {
+  return [d.path, d.listed ? 'listed' : '', ...d.by.flatMap((b) => [b.task, b.task ? doc.tasks[b.task]?.title : '', whoOf(b.actor, b.person), b.what, b.how, b.q])].filter(Boolean).join(' ').toLowerCase();
 }

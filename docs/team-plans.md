@@ -123,7 +123,10 @@ team plan with one person.
   adapters already see every file the coordinator and its agents write; ATF records those
   outside the code in the plan's trace, with their content. Nothing is lost, everyone's
   coordinator can find it ("Tom's coordinator wrote a summary of the call with team A"),
-  and making it a proper plan document is still something a human asks for.
+  and making it a proper plan document is still something a human asks for. A write into
+  the plan's documents (its folder, a document it lists) is recorded too, without content
+  (the document is the plan's own): who wrote it and for which task (`plan.doc_written`),
+  what atf-web's Documents view says under each document.
 
 ### One person holds a task
 

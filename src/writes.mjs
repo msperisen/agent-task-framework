@@ -83,7 +83,10 @@ export function classify(file, root) {
 export function recordWrite({ root, plan, actor, role }, file, { tool = null } = {}) {
   try {
     if (!root || !plan || !file || !fs.statSync(file).isFile()) return null;
-    if (classify(file, root) !== 'recorded') return null;
+    const kind = classify(file, root);
+    // a plan document (its documents folder, or one it lists in the code): who wrote it, for which task
+    if (kind === 'plan' || (kind === 'code' && DOC_EXT.test(file))) return docWritten({ root, plan, actor, role }, file, tool);
+    if (kind !== 'recorded') return null;
     if (secretPlace(file)) {
       // that it was written, not what: no content, no hash of it
       const abs = real(file);
@@ -110,6 +113,32 @@ export function recordWrite({ root, plan, actor, role }, file, { tool = null } =
   } catch {
     return null;
   }
+}
+
+const DOC_EXT = /\.(?:md|markdown|txt|adoc|asciidoc|rst|org|html?|docx?|odt|pdf|pptx?|xlsx?|csv|drawio|svg|puml|mmd)$/i;
+const SAME_CHANGE_MS = 10 * 60_000;
+/**
+ * A plan document written: its documents folder's, or one it lists (`--doc`). Recorded as a
+ * `plan.doc_written` event (no content: the document is the plan's own; a shared plan syncs it
+ * as a version): its path as the plan lists it, who wrote it and for which task (the one in
+ * progress the writer holds, if one). An edit is many writes: the same writer within 10
+ * minutes is one change; unchanged content is none. Returns the event's data, or null.
+ */
+function docWritten({ root, plan, actor, role }, file, tool) {
+  const f = real(file);
+  const proj = path.dirname(real(root));
+  const st = loadPlan(root, plan);
+  const listed = (st.docs ?? []).some((d) => real(path.resolve(proj, d)) === f);
+  if (!within(f, real(path.join(planDir(root, plan), 'docs'))) && !listed) return null;
+  const rel = path.relative(proj, f).split(path.sep).join('/');
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const last = st.docwrites?.[rel]?.at(-1);
+  if (last?.sha === sha) return null;
+  if (last && last.actor === actor && Date.now() - Date.parse(last.ts) < SAME_CHANGE_MS) return null;
+  const mine = Object.values(st.tasks ?? {}).filter((t) => !t.children?.length && t.owner && t.owner === actor && t.status === 'in_progress');
+  const data = { path: rel, sha, size: fs.statSync(file).size, ...(mine.length === 1 ? { task: mine[0].id } : {}), ...(tool ? { tool } : {}) };
+  transact(root, plan, resolveActor({ id: actor, role }), () => [{ type: 'plan.doc_written', data }]);
+  return data;
 }
 
 /** A recorded version's content (a Buffer), or null when it was too big to keep. */

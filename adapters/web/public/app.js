@@ -750,9 +750,67 @@ function followCursor() {
   const list = row.closest('#plans, #leftcol');
   if (list && (list.id === 'plans' ? 'plans' : 'left') === v.from) row.click();
 }
-// outside the cockpit, an item of Needs you opens beside the slide-in, over the workspace (its
-// own details stay as they are)
-const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent()), via: () => openingVia });
+// an item of Needs you (or Your tasks) zoomed in: it grows from its row into a card over the
+// dimmed page, everywhere (the details, the workspace, stay as they are under it); what is opened
+// from it (its task, live, changes) stays in it; esc, a click on the dimmed page, shrinks it back
+let zoomed = null; // the nkey of the item zoomed in (to shrink back into its row)
+const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent(), zoomChanged()), via: () => openingVia, leave: zoomLeave });
+const zoomRow = (nkey) => [...document.querySelectorAll(`[data-open="need#${CSS.escape(nkey ?? '')}"]`)].find((el) => el.offsetWidth && !el.closest('#needs-peek'));
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const ZOOM_W = 900;
+/** Where the card stands: from the left edge of the list the item is in, as wide as a page reads (shifted left if the window is short of room), all the height. */
+function zoomPlace() {
+  const host = $('#needs-peek');
+  const box = host.parentElement.getBoundingClientRect();
+  const col = (zoomRow(zoomed)?.closest('#leftcol, #needs-slide') ?? ($('#leftcol').offsetWidth ? $('#leftcol') : null))?.getBoundingClientRect();
+  const w = Math.round(Math.min(box.width - 24, Math.max(col?.width ?? 0, ZOOM_W)));
+  const left = Math.round(Math.max(12, Math.min((col?.left ?? box.left) - box.left, box.width - 12 - w)));
+  Object.assign(host.style, { left: `${left}px`, width: `${w}px`, top: '10px', maxHeight: `${box.height - 20}px` });
+  // downwards from its row, as far as it fits (else up as much as it needs, else all the height)
+  const row = zoomRow(zoomed)?.getBoundingClientRect();
+  const need = host.offsetHeight;
+  const top = Math.round(Math.max(10, Math.min(row ? row.top - box.top - 6 : 10, box.height * 0.4, box.height - 10 - need)));
+  Object.assign(host.style, { top: `${top}px`, maxHeight: `${box.height - top - 10}px` });
+}
+addEventListener('resize', () => peek.isOpen() && zoomPlace());
+/** The card's clip as the row's rectangle (or a small one in its middle: no row to grow from). */
+function rowClip(row) {
+  const c = $('#needs-peek').getBoundingClientRect();
+  const r = row?.getBoundingClientRect();
+  if (!r?.width) return `inset(${c.height * 0.4}px ${c.width * 0.3}px ${c.height * 0.4}px ${c.width * 0.3}px round 8px)`;
+  const px = (n) => `${Math.max(0, Math.round(n))}px`;
+  return `inset(${px(r.top - c.top)} ${px(c.right - r.right)} ${px(c.bottom - r.bottom)} ${px(r.left - c.left)} round 6px)`;
+}
+function zoomChanged() {
+  const v = peek.current();
+  const open = !!v;
+  $('#needs-veil').classList.toggle('on', open);
+  if (!open) return;
+  const was = zoomed;
+  if (v.kind === 'need') zoomed = v.nkey;
+  if (was === zoomed && $('#needs-peek').dataset.z === '1') return;
+  $('#needs-peek').dataset.z = '1';
+  zoomPlace();
+  const host = $('#needs-peek');
+  for (const a of host.getAnimations()) a.cancel();
+  if (calm()) return;
+  host.animate([{ clipPath: rowClip(zoomRow(zoomed)), opacity: 0.5 }, { clipPath: 'inset(0px 0px 0px 0px round 8px)', opacity: 1 }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
+}
+/** Shrinking back into its row (if it is still there), then gone. */
+function zoomLeave(done) {
+  const host = $('#needs-peek');
+  delete host.dataset.z;
+  for (const a of host.getAnimations()) a.cancel();
+  // an answer started in it and left empty: not left open in the list (a draft stays, as everywhere)
+  if (S.compose?.nkey === zoomed && !(S.drafts.get(zoomed) ?? '').trim()) (S.compose = null), renderNeeds(), renderTodos?.();
+  const row = zoomRow(zoomed);
+  if (calm()) return done();
+  const a = host.animate([{ clipPath: 'inset(0px 0px 0px 0px round 8px)', opacity: 1 }, { clipPath: rowClip(row), opacity: row ? 0.6 : 0 }], { duration: 160, easing: 'cubic-bezier(.4,0,.6,1)' });
+  a.onfinish = done;
+  // the row it was: the cursor there (j k go on from it)
+  if (row) for (const el of document.querySelectorAll('.kcur')) el !== row && el.classList.remove('kcur');
+  row?.classList.add('kcur');
+}
 /** The plan of what the details show now: looked at (its news read). */
 /** The shown workspace's atf.on('details') hears what the details show now (once per change). */
 let toldDetails = '';
@@ -798,7 +856,7 @@ const ws = createWorkspaces({
   onSwitch: () => (syncDock(), render(), terms.refit()),
   // the terminal panel as it was left in that workspace (docs/shells-design.md §1)
   onShown: (name) => termsFor(name),
-  onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
+  onNeeds: () => (ws.needsOpen() || peek.close(), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
     for (const arr of [wsKeys, wsPrefixKeys, wsCommands, wsPanels, wsSettingsFns, wsDetailsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
@@ -1860,15 +1918,13 @@ function actionsOfNeed(it, p, { inDetails = false } = {}) {
   }
 }
 /** What a Needs-you item opens: the item itself in the details, or the waiting agent's terminal. */
-function openItem(it, p, { float = false } = {}) {
+function openItem(it, p) {
   if (it.kind === 'coordinator' || it.kind === 'prompt') return showTerminal(it.pane, true);
   sawTodo(it);
   const { st, root, plan, key, ...snap } = it; // a copy, shown greyed once it no longer needs you
-  // outside the cockpit: over the workspace, beside Needs you (or on its own: float, a reply from the top bar)
-  const over = ws.current() !== 'cockpit' && (ws.needsOpen() || float);
-  $('#needs-peek').classList.toggle('alone', over && !ws.needsOpen());
-  const d = over ? peek : drawer;
-  // instead of the item shown (with the tab of it shown: one step)
+  // zoomed in, from its row (in the cockpit, in Needs you slid in, or none: a reply from the top bar)
+  // instead of the item zoomed in (with the tab of it shown: one step)
+  const d = peek;
   return d.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: d.current()?.kind === 'need' || !!d.current()?.via });
 }
 /** The items of a plan that a details view of an item looks up (they change with the plan). */
@@ -1998,6 +2054,7 @@ async function pendingRun(it, label, fn) {
 }
 function settled(it) {
   if (drawer.shows(`need#${it.nkey}`)) drawer.close();
+  if (peek.shows(`need#${it.nkey}`)) peek.close();
 }
 function composerFor(it, c) {
   // the field let go first: the details panel waits with redrawing while a field there is typed in
@@ -3600,8 +3657,8 @@ addEventListener(
   'pointerdown',
   (e) => {
     if (e.button !== 0) return;
-    // a reply floated on its own over a workspace (from the top bar): a click elsewhere closes it
-    if (!ws.needsOpen() && peek.isOpen() && $('#needs-peek').classList.contains('alone') && !e.target.closest?.('#needs-peek, #summary, .menu, dialog, #palette, #toast')) return peek.close();
+    // an item zoomed in: a click on the dimmed page shrinks it back (and only that)
+    if (peek.isOpen() && e.target.closest?.('#needs-veil')) return e.preventDefault(), e.stopPropagation(), peek.close();
     if (!ws.needsOpen()) return;
     if (e.target.closest?.('#needs-slide, #needs-peek, #rail, #summary, .menu, dialog, #palette, #toast')) return;
     ws.toggleNeeds(false);

@@ -4583,7 +4583,12 @@ test('what is written outside the code is recorded on the plan, every version, w
   const who = { root, plan, actor: 'lead', role: 'coordinator' };
   await withEnv({ ATF_REGISTRY: env.ATF_REGISTRY }, async () => {
     assert.equal(W.recordWrite(who, path.join(dir, 'repo', 'x.js')), null, 'code');
-    assert.equal(W.recordWrite(who, path.join(root, 'plans', plan, 'docs', 'n.md')), null, 'a plan document already');
+    // a plan document: not a recorded file (it is the plan's), only who wrote it, for which task
+    const dw = W.recordWrite(who, path.join(root, 'plans', plan, 'docs', 'n.md'));
+    assert.deepEqual([dw.path, dw.task, dw.stored], [`.atf/plans/${plan}/docs/n.md`, undefined, undefined], 'a plan document: who wrote it');
+    assert.equal(W.recordWrite(who, path.join(root, 'plans', plan, 'docs', 'n.md')), null, 'unchanged: not again');
+    fs.writeFileSync(path.join(root, 'plans', plan, 'docs', 'n.md'), 'n2');
+    assert.equal(W.recordWrite(who, path.join(root, 'plans', plan, 'docs', 'n.md')), null, 'the same writer within 10 minutes: the same change');
     assert.equal(W.recordWrite(who, path.join(scratch, 's.txt')), null, 'scratch');
     // elsewhere: recorded, each changed version
     const f = path.join(dir, 'notes', 'call.md');
@@ -4603,6 +4608,31 @@ test('what is written outside the code is recorded on the plan, every version, w
   assert.equal(text(['plan', 'files', 'notes/call.md']), 'second');
   assert.match(text(['plan', 'show']), /written outside the plan's documents[\s\S]*notes\/call\.md/);
   assert.match(text(['log']), /wrote notes\/call\.md/);
+});
+
+test('a plan document written: who wrote it, for which task (src/writes.mjs, plan.doc_written)', async () => {
+  const { dir, run, env } = sandbox();
+  const root = path.join(dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  // a document the plan lists, in the code (a git repository)
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  fs.mkdirSync(path.join(dir, 'docs'));
+  fs.writeFileSync(path.join(dir, 'docs', 'design.md'), 'v1');
+  fs.writeFileSync(path.join(dir, 'docs', 'other.md'), 'x');
+  run(['plan', 'update', '--doc', 'docs/design.md']);
+  run(['add', 'design it']);
+  run(['start', 'T1'], { ATF_ACTOR: 'w1', ATF_ROLE: 'subagent' });
+  const W = await import('../src/writes.mjs');
+  const { loadPlan } = await import('../src/store.mjs');
+  await withEnv({ ATF_REGISTRY: env.ATF_REGISTRY }, async () => {
+    assert.equal(W.recordWrite({ root, plan, actor: 'w1', role: 'subagent' }, path.join(dir, 'docs', 'design.md'), { tool: 'edit' })?.task, 'T1', 'its task in progress');
+    assert.equal(W.recordWrite({ root, plan, actor: 'w1', role: 'subagent' }, path.join(dir, 'docs', 'other.md')), null, 'not listed: code');
+    fs.writeFileSync(path.join(dir, 'docs', 'design.md'), 'v2');
+    assert.equal(W.recordWrite({ root, plan, actor: 'lead', role: 'coordinator' }, path.join(dir, 'docs', 'design.md'))?.task, undefined, 'another writer: a change of its own; no task in progress');
+  });
+  const st = loadPlan(root, plan);
+  assert.deepEqual(st.docwrites['docs/design.md'].map((w) => [w.actor, w.task]), [['w1', 'T1'], ['lead', null]]);
+  assert.match(execFileSync('node', [ATF, 'log'], { cwd: dir, env }).toString(), /wrote the document docs\/design\.md for T1/);
 });
 
 test('opencode: a write the session made outside the code is recorded on its plan', async () => {
@@ -6450,6 +6480,9 @@ test('Plans workspace: the index row, the plan as the workspace reads it, outcom
   assert.equal(sh.shared, true);
   assert.deepEqual([sh.tasks.T2.holder, sh.tasks.T2.blocked_person, sh.tasks.T1.holder], ['lea@x.io', 'lea@x.io', null], 'who holds it, whose `human` its question is');
   assert.equal(sh.notes[0].person, 'lea@x.io', 'whose agent wrote it');
+  const dv = P.docPlan({ ...st, docvers: { 'design.md': [{ ts: 't1', actor: 'w1' }, { ts: 't2', actor: 'human', person: 'lea@x.io' }] } }).docvers;
+  assert.deepEqual(dv, { 'design.md': { n: 2, ts: 't2', actor: 'human', person: 'lea@x.io', deleted: false } }, 'a document\'s versions: how many, the last');
+  assert.deepEqual(d.docvers, {}, 'none recorded');
   assert.equal(P.timeline(sh).find((e) => e.kind === 'decision' && !e.task).person, 'lea@x.io', 'the timeline names it too');
 
   assert.deepEqual(P.outcome(d.tasks['T1.1']), { kind: 'done', message: 'GET /checkout works', ts: 't' }, 'an ended task: its last word, not an earlier checkpoint');
@@ -6575,6 +6608,65 @@ test('Plans workspace: a part’s stats, the state filter, the timeline and the 
   assert.deepEqual(P.logHits(log, P.terms('"redis cluster"')).events.map((e) => e.seq), [2], 'a phrase over the words, not the JSON (a line break escaped there)');
   assert.deepEqual(P.logHits(log, P.terms('redis'), { max: 1 }), { events: [P.logHits(log, P.terms('redis')).events[0]], total: 2 });
   assert.deepEqual(P.logHits(log, []), { events: [], total: 0 });
+});
+
+test('Plans workspace: the Search finds tasks by id, title, description, people', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const t = (id, title, o = {}) => ({ id, title, description: '', acceptance: [], steps: [], history: [], assignee: null, ...o });
+  const doc = { order: ['T1', 'T3', 'T3.1', 'T31'], tasks: { T1: t('T1', 'Fee rules', { description: 'the bursar decides', assignee: 'w1' }), T3: t('T3', 'Reminder emails'), 'T3.1': t('T3.1', 'Templates', { acceptance: ['a reminder per loan'] }), T31: t('T31', 'Other') } };
+  const f = (q) => P.findTasks(doc, P.terms(q), (x) => [x.assignee === 'w1' ? 'Ada' : '']).map((x) => `${x.id}:${x.on}`);
+  assert.deepEqual(f('T3'), ['T3:id', 'T3.1:id'], 'an id: it and its parts, not T31');
+  assert.deepEqual(f('reminder'), ['T3:title', 'T3.1:criteria'], 'the title first');
+  assert.deepEqual(f('bursar'), ['T1:description']);
+  assert.deepEqual(f('ada'), ['T1:people']);
+  assert.deepEqual(f('t3 templates'), ['T3.1:id'], 'every term');
+  assert.deepEqual(f('"fee rules"'), ['T1:title']);
+  assert.deepEqual(f(''), []);
+});
+
+test('Plans workspace: the Documents, with the tasks that wrote, changed, attached or named them', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const F = '.atf/plans/p1/docs/';
+  const task = (id, o = {}) => ({ id, title: id, children: [], assignee: null, history: [], notes: [], artifacts: [], started_at: null, finished_at: null, ...o });
+  const doc = {
+    id: 'p1',
+    order: ['T1', 'T2', 'T3'],
+    tasks: {
+      T1: task('T1', { assignee: 'w1', history: [{ ts: '2026-12-01T10:00:00Z', actor: 'w1', to: 'done', message: 'Wrote it, see notices.md; tone as in docs/fees.md.' }] }),
+      T2: task('T2', { assignee: 'w2', artifacts: [{ ts: '2026-12-01T11:00:00Z', actor: 'w2', kind: 'file', ref: 'CHANGELOG.md', description: null }], history: [{ ts: '2026-12-01T11:05:00Z', actor: 'w2', to: 'review', message: 'Done: `CHANGELOG.md` and nothing.mdx, v1.2' }] }),
+      T3: task('T3', { assignee: 'w3' }),
+    },
+    docs: ['README.md', `${F}notices.md`, `${F}calls/bursar.md`],
+    docvers: { 'notices.md': { n: 3 } },
+    docwrites: { [`${F}notices.md`]: [{ ts: '2026-12-01T09:00:00Z', actor: 'w1', task: 'T1' }, { ts: '2026-12-02T09:00:00Z', actor: 'w3', task: null }], 'README.md': [{ ts: '2026-12-01T08:00:00Z', actor: 'lead', task: null }] },
+    written: [{ path: 'notes/call.md', versions: [{ ts: '2026-12-01T07:00:00Z', actor: 'w3' }] }],
+    notes: [{ ts: '2026-12-03T09:00:00Z', actor: 'lead', kind: 'reply', message: 'The call is in calls/bursar.md.' }],
+    questions: [{ id: 'Q1', ts: '2026-12-03T10:00:00Z', actor: 'lead', message: 'Is ./docs/fees.md right?', answer: null }],
+    asked: [],
+  };
+  assert.deepEqual(P.mentionedPaths(doc).sort(), ['CHANGELOG.md', 'calls/bursar.md', 'docs/fees.md', 'notices.md']);
+  const files = { 'docs/fees.md': { mtime: Date.parse('2026-11-01T00:00:00Z'), size: 9, as: 'docs/fees.md' }, 'CHANGELOG.md': { mtime: 1, size: 1, as: 'CHANGELOG.md' }, 'README.md': { mtime: 1, size: 1, as: 'README.md' } };
+  const ds = P.documents(doc, files);
+  const by = (p) => ds.find((d) => d.path === p);
+  assert.deepEqual(ds.map((d) => [d.group, d.path]), [
+    ['plan', `${F}calls/bursar.md`], ['plan', `${F}notices.md`], ['plan', 'README.md'],
+    ['written', 'notes/call.md'],
+    ['mentioned', 'CHANGELOG.md'], ['mentioned', 'docs/fees.md'],
+  ], 'grouped, newest change first; a named file that is no file of the project (nothing.mdx, not found) left out');
+  assert.deepEqual(by(`${F}notices.md`).by.map((b) => [b.task, b.how, b.what ?? null]), [['T1', 'created', null], ['T1', 'mentioned', 'done'], ['T3', 'changed', null]], 'w3 wrote it with no task said: its task by who it is');
+  assert.equal(by(`${F}notices.md`).versions, 3);
+  assert.equal(by(`${F}notices.md`).name, 'notices.md');
+  assert.deepEqual(by(`${F}calls/bursar.md`).by.map((b) => [b.task, b.how, b.what]), [[null, 'mentioned', 'coordinator reply']], 'named by its name in the folder');
+  assert.deepEqual(by('README.md').listed, true);
+  assert.deepEqual(by('notes/call.md').by.map((b) => [b.task, b.how]), [['T3', 'created']]);
+  assert.deepEqual(by('docs/fees.md').by.map((b) => [b.task, b.what]), [['T1', 'done'], [null, 'question Q1']]);
+  assert.deepEqual(by('CHANGELOG.md').by.map((b) => [b.task, b.how]), [['T2', 'attached'], ['T2', 'mentioned']]);
+  assert.equal(by('docs/fees.md').last.ts, '2026-11-01T00:00:00.000Z', 'last changed: the file, nothing wrote it');
+  assert.equal(P.taskOfActor(doc, 'w2', 'x'), 'T2');
+  assert.equal(P.taskOfActor(doc, 'lead', 'x'), null, 'a coordinator: no task');
+  // the filter: by task id and title, people, where it was named
+  const txt = P.docText(by(`${F}notices.md`), { tasks: { T1: { title: 'Draft the notices' }, T3: { title: 'Bursar review' } } }, (a) => ({ w1: 'Ada', w3: 'Bob' })[a] ?? a);
+  for (const w of ['t1', 'draft the', 'bursar review', 'ada', 'bob', 'done', 'notices.md']) assert.ok(txt.includes(w), w);
 });
 
 test('Plans workspace: the Lanes, where the time went', async () => {

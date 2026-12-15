@@ -518,10 +518,13 @@ runs: no task in progress that nobody works on.
   progress with the most urgent dot.
 - **Needs you** (left, top): what needs the human now, per plan, each with its action
   at hand; answers, change requests and closing notes are written right there. An item
-  opens in the details as itself (not its task): what it is in full, its context, its
-  actions, then tabs to the task, Live, Changes (an item of the plan: Plan, Log, Changes,
-  Diff), the item staying the first tab in those views (they remember it: `via`); the item
-  and its tabs are one step (switching tabs adds none, back leaves them all); once handled it stays, greyed, saying so. Besides the
+  **zooms in** as itself (not its task): it grows from its row into a card over the dimmed
+  page (the list is where you read and decide, so the reading happens there, not in a panel
+  beside it): what it is in full, its context, its actions, then tabs to the task, Live,
+  Changes (an item of the plan: Plan, Log, Changes, Diff), the item staying the first tab in
+  those views (they remember it: `via`). `esc`, a click on the dimmed page, `×` shrink it
+  back into its row; handled, it goes by itself; the overview is the resting state, an item
+  is zoomed in only while you look into it. Besides the
   plan's attention: commands held for the human's approval (from the live glance) and
   orphaned tasks (below). **Your tasks** below it, a panel of its own: what the human
   will have to do eventually, not now.
@@ -567,8 +570,7 @@ runs: no task in progress that nobody works on.
   foreground process group (`ps -o tpgid`) is not the shell's (`working`, with the command's
   name) or is (`idle`): not its output, which typing and prompts produce too. The browser still cannot start commands over the
   WebSocket: a shell is started by the server, in a known project or home.
-- **Details** open beside the list they were opened from (a click in Plans or in the Needs
-  you / Your tasks column; ⏎ in a list is a click), close to the row, the list in sight: its
+- **Details** open beside the list they were opened from (a click in Plans; ⏎ in a list is a click), close to the row, the list in sight: its
   row marked on the edge that touches them, `j k` there show the next row's; wide (`f`),
   everything right of the list. From In flight, a key or the search (none known: where they
   are already) and with under 520px beside the list they slide in over In flight from the
