@@ -7,23 +7,60 @@
 //   BASED ON NOTHING       a document that had versions, saved as if new (docsync.json missing)
 //   on an older version    based on a version that was not the latest (docsync.json stale)
 //
-//   node scripts/docs-history.mjs <plan-id>               (in the project folder)
-//   node scripts/docs-history.mjs <project>/.atf/plans/<plan-id>
-//   … [<document>]                                       only that document's versions
+//   node scripts/docs-history.mjs [<plan>] [<document>]
+// <plan>: its id, its id without the random end, or words of its title, in any project ATF
+// knows on this machine (as atf plans --all); none: the current plan of the project you are
+// in, else the plans here with document versions. A plan's folder (.atf/plans/<id>) works too.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const { findRoot, getCurrentPlan, knownRoots, listPlanIds, loadPlan, projectName } = await import(path.join(src, 'store.mjs'));
 
 const [arg, only] = process.argv.slice(2);
-if (!arg) {
-  console.error('node scripts/docs-history.mjs <plan-id | path to .atf/plans/<plan-id>> [<document>]');
-  process.exit(2);
+// the project you are in first, then every one ATF knows (nothing pruned: read-only)
+const roots = () => {
+  const here = findRoot();
+  return [...new Set([...(here ? [here] : []), ...knownRoots({ prune: false })])];
+};
+const titleOf = (root, id) => {
+  try {
+    return loadPlan(root, id).title ?? '';
+  } catch {
+    return '';
+  }
+};
+const hasDocs = (root, id) => fs.readFileSync(path.join(root, 'plans', id, 'events.jsonl'), 'utf8').includes('"plan.doc_saved"');
+const say = (x) => `  ${x.id}  ${x.title}  (${projectName(x.root)}: ${path.dirname(x.root)})`;
+
+let dir = null;
+if (arg && fs.existsSync(path.join(arg, 'events.jsonl'))) dir = arg;
+else if (!arg) {
+  const here = findRoot();
+  const cur = here && getCurrentPlan(here);
+  if (cur) dir = path.join(here, 'plans', cur);
+  else {
+    const all = roots().flatMap((root) => listPlanIds(root).filter((id) => hasDocs(root, id)).map((id) => ({ root, id, title: titleOf(root, id) })));
+    console.error(all.length ? `which plan? those with document versions:\n${all.map(say).join('\n')}` : 'no plan on this machine has document versions');
+    process.exit(2);
+  }
+} else {
+  const all = roots().flatMap((root) => listPlanIds(root).map((id) => ({ root, id, title: titleOf(root, id) })));
+  const q = arg.toLowerCase();
+  // the closest kind of match wins: the id, the id without its end, the title, words of it
+  const tries = [(x) => x.id === arg, (x) => x.id.replace(/-[0-9a-f]{4}$/, '') === arg, (x) => x.title.toLowerCase() === q, (x) => x.title.toLowerCase().includes(q) || x.id.includes(q)];
+  let hit = [];
+  for (const t of tries) if ((hit = all.filter(t)).length) break;
+  if (hit.length !== 1) {
+    console.error(hit.length ? `${arg}: more than one plan, name one by its id:\n${hit.map(say).join('\n')}` : `no plan ${arg} in the projects ATF knows here (atf plans --all --closed lists them)`);
+    process.exit(1);
+  }
+  dir = path.join(hit[0].root, 'plans', hit[0].id);
 }
-const dir = fs.existsSync(path.join(arg, 'events.jsonl')) ? arg : path.join('.atf', 'plans', arg);
 const file = path.join(dir, 'events.jsonl');
-if (!fs.existsSync(file)) {
-  console.error(`no log at ${file}: run it in the project folder, or give the plan's folder`);
-  process.exit(1);
-}
+console.log(`${file}\n`);
+
 const seen = {}; // document -> [sha], in the log's order
 const s8 = (x) => (x ? String(x).slice(0, 8) : 'none');
 let marked = 0;
