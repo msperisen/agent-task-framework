@@ -29,6 +29,7 @@ import {
   focusesOf,
   holdWithParts,
   partsSaid,
+  repoKey,
 } from '../src/core.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -75,9 +76,15 @@ import { currentPerson, resolvePerson, personName, showPersons } from '../src/pe
 import { recordedContent } from '../src/writes.mjs';
 import { isShared, remoteConfig, openRemote, syncPlan, syncState, pendingOf } from '../src/sync.mjs';
 import { startSync, syncRunning } from '../src/syncd.mjs';
-import { makeWorkspace, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { findClone, makeWorkspace, remadeText, remakeTaskDirs, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
+import { addPlanRepo, takeInFoundQuietly } from '../src/planrepos.mjs';
+import { leavePlan, leaveReport } from '../src/leave.mjs';
+import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
+import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
+import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
+import { backedUp, backedUpPlans, backupOn, backupRemote, backupSettings, backupTarget, fingerprint, keyFile, keyHere, keyPerson, leftOut, restorePlan, newPassphrase, setBackupSettings, setLeftOut, turnOn } from '../src/backup.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
 import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
 import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
@@ -87,7 +94,7 @@ import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
  * syncing, conflicts, holders, team tasks), worded for one person, as before.
  */
 function soloHelp(text) {
-  const TEAM = [/^  atf plan (share|join|sync)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
+  const TEAM = [/^  atf plan (share|join|sync|leave)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
   const out = [];
   let skipping = false;
   for (const line of text.split('\n')) {
@@ -118,12 +125,55 @@ Setup / plans
   atf plan files [<path> [--version N]]  what coordinators and agents wrote outside the code
                                         and the documents folder (recorded by their harness),
                                         or one of them in full
+  atf plan repo [add <url or clone> [--name N] [--why "…"] | remove <name> | sync | update [<name>]
+                | hand-over <clone> | --all [--yes]]
+                                        the repositories the plan uses: one clone each on this
+                                        devpod (~/atf/repos, ATF_REPOS_DIR), its checkout to read
+                                        (read-only) linked into the plan's folder, recorded by URL
+                                        for everyone. No subcommand: them, and clones in the
+                                        plan's folder it does not list (made behind ATF's back).
+                                        sync: clone and link the missing ones (another devpod);
+                                        update: their checkouts to the default branch's latest;
+                                        hand-over: a plan's own clone given to the shared one (its
+                                        branches, unpushed too, stashes, tags kept there; ignored
+                                        files not build output moved to .atf/kept), then its path
+                                        links the checkout: disk freed. Without --yes: what it
+                                        would do. Refused with changes not committed, worktrees
+                                        of it, or a branch that differs from the shared one's
   atf workspace [<task> [--repo <repository>]… [--branch B] [--base REF] [--path]]
                                         a task's directory: a worktree of each repository on one
                                         branch (atf/<plan>/<task>), in the project folder; its
-                                        agents start there. Without --repo: rebuilds a recorded
-                                        one here (another devpod's task) from your clones and the
-                                        pushed branch. No task: the plan's task directories
+                                        agents start there. Worktrees of the shared clone; a new
+                                        branch from --base (a branch here or on the remote), else
+                                        the default branch, tracking nothing. Without --repo:
+                                        rebuilds a recorded one here (another devpod's task) from
+                                        the pushed branch. No task: the plan's task directories
+  atf disk [--all]                      what the plan takes on this devpod: its task directories
+                                        (size, whether each can go: merged, pushed, or what holds
+                                        it), its own clones; --all (or no plan): every plan here
+                                        and the shared clones
+  atf disk remove <task>… [--open] | --can-go [--yes]
+                                        remove finished tasks' directories (without --yes: what
+                                        it would do; --open: an open task's too, named). Their
+                                        branches stay in the clones; changes not committed or a
+                                        process working there keep one; ignored files that are
+                                        not build output go to .atf/kept. Comes back with
+                                        atf workspace <task>
+  atf plan away [<plan>] [--yes]       put the plan away on this devpod (without --yes: what it
+                                        would do): its task directories go (open tasks' too, only
+                                        what can be rebuilt), a shared plan's documents too; read-
+                                        only meanwhile (its log kept to look at); refused while
+                                        something would be lost (changes not committed, not
+                                        synced) or it runs
+  atf plan leave [<plan>] [--to-nobody] [--yes]
+                                        leave a shared plan (without --yes: what it would do):
+                                        your open tasks and questions for you settled first
+                                        (atf give, atf question for; --to-nobody: the rest),
+                                        then left (others see it), synced, removed here;
+                                        atf plan join brings you back
+  atf plan continue <plan>              work on it again: a shared plan synced (what others did
+                                        meanwhile, its documents); its open tasks' directories
+                                        made again, on their branches
   atf plan share [--to postgres|dir:<path>]  share this plan with your team ([team] in your
                                         config): its log is the shared plan's beginning
   atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
@@ -138,6 +188,15 @@ Setup / plans
                                         the connection, who you are there, LISTEN/NOTIFY, and
                                         how what you share is checked for secrets (gitleaks)
   atf team setup                        the SQL to run once per team (tables, atf_push)
+  atf backup [status] | on | off | passphrase
+                                        back up your private plans (opt-in): encrypted here
+                                        with your passphrase, to the team's database; no reset
+  atf backup restore [<plan> | --all] [--dir <folder>]
+                                        your backed-up plans (on a new devpod: your passphrase
+                                        first); one or all brought back as private plans
+  atf backup now | off <plan> | on <plan>
+                                        back up now (the sync process does it all along); a
+                                        plan left out, or taken in again
   atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
                                         what two people changed at once while out of sync: both
                                         kept, shown to both; whoever checks it settles it
@@ -359,7 +418,7 @@ Global flags
 `;
 
 // ---------- args ----------
-const BOOL = new Set(['add', 'json', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
+const BOOL = new Set(['add', 'json', 'yes', 'can-go', 'to-nobody', 'force', 'follow', 'ready', 'mine', 'help', 'all', 'watch', 'package', 'closed', 'fresh', 'early', 'review', 'new', 'live', 'active', 'no-refresh', 'open', 'patch', 'session', 'team', 'path', 'clear', 'allow-secret']);
 const MULTI = new Set(['accept', 'dep', 'label', 'doc', 'link', 'repo']);
 const SHORT = { m: 'message', n: 'limit', h: 'help', j: 'json' };
 
@@ -426,6 +485,8 @@ function report(msg) {
   else process.stderr.write(`atf: ${msg}\n`);
   process.exit(1);
 }
+/** Bytes as people say them: 1.4 GB, 320 MB, 12 KB. */
+const humanSize = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);
 function out(json, human) {
   if (FLAGS.json) process.stdout.write(JSON.stringify(json, null, 2) + '\n');
   else if (human !== undefined) process.stdout.write(human + (human.endsWith('\n') ? '' : '\n'));
@@ -458,6 +519,40 @@ let FLAGS;
 let ROOT = null; // the project ctx() found: who "you" are is asked there (git config)
 let VIEW = null; // the plan being shown: whether agents carry their person
 const meHere = () => currentPerson(ROOT ?? process.cwd());
+
+/**
+ * A secret asked for (a passphrase): typed without echo on a terminal; else the next line of
+ * stdin (piped, the tests).
+ */
+let stdinLines = null;
+async function askSecret(question) {
+  if (!process.stdin.isTTY) {
+    if (!stdinLines) {
+      const chunks = [];
+      for await (const c of process.stdin) chunks.push(c);
+      stdinLines = Buffer.concat(chunks).toString('utf8').split(/\r?\n/);
+    }
+    if (!stdinLines.length || (stdinLines.length === 1 && stdinLines[0] === '')) throw new Error('no passphrase given (stdin ended)');
+    return stdinLines.shift();
+  }
+  process.stderr.write(question);
+  return new Promise((res, rej) => {
+    const s = process.stdin;
+    s.setRawMode(true);
+    s.resume();
+    let got = '';
+    const done = (f) => (s.setRawMode(false), s.pause(), s.off('data', on), process.stderr.write('\n'), f());
+    const on = (b) => {
+      for (const ch of b.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') return done(() => res(got));
+        if (ch === '\u0003') return done(() => rej(new Error('cancelled')));
+        if (ch === '\u007f' || ch === '\b') got = got.slice(0, -1);
+        else got += ch;
+      }
+    };
+    s.on('data', on);
+  });
+}
 const view = (state) => (state && (VIEW = state), state);
 /**
  * An actor or person as shown: a person by email as their short name (greg), an agent
@@ -838,7 +933,7 @@ function renderQuestion(q, state) {
 function renderRepos(repos, { tasksToo = true } = {}) {
   return repos.map((r) => {
     const tasks = r.tasks.map((x) => `${x.task}${x.how === 'changed' ? '' : ' (directory)'}${x.person && VIEW && showPersons(VIEW, meHere()) ? ` ${shown(x.person)}` : ''}${x.branch ? dim(` ⎇ ${x.branch}`) : ''}`).join(', ');
-    return `  ${bold(r.name)}${r.url ? dim(` ${r.url}`) : ''}${tasksToo ? ` · ${tasks}` : ''}${r.here === false ? yellow(' · not on this devpod') : ''}`;
+    return `  ${bold(r.name)}${r.url ? dim(` ${r.url}`) : ''}${tasksToo ? ` · ${tasks || dim('read')}` : ''}${r.why ? dim(` · ${r.why}`) : ''}${r.here === false ? yellow(' · not on this devpod (atf plan repo sync)') : ''}`;
   });
 }
 
@@ -873,7 +968,7 @@ function renderPlan(state) {
   if (state.task_dirs || dirs) L.push('', bold('task directories:') + dim(state.task_dirs ? ' (a task you implement gets one: atf workspace <task> --repo …; its agents start there)' : ' (atf plan update --task-dirs on: for every task implemented)'), dirs || dim('  none yet'));
   // where its tasks worked (docs/team-plans.md, Repositories), here or not
   const repos = repositoriesOf(state, ROOT);
-  if (repos.length) L.push('', bold('repositories:') + dim(' (where its tasks worked: changed, or a task directory with it)'), ...renderRepos(repos));
+  if (repos.length) L.push('', bold('repositories:') + dim(' (the plan\'s: atf plan repo; where its tasks worked: changed, or a task directory with it)'), ...renderRepos(repos));
   const openConflicts = Object.values(state.conflicts ?? {}).filter((c) => c.status === 'open');
   if (openConflicts.length) L.push(yellow(`conflicts: ${openConflicts.map((c) => `${c.id} ${c.item}`).join(', ')}`) + dim(' (changed by two people at once: atf conflict show <C>)'));
   if (state.status_message) L.push('', bold('status: ') + state.status_message);
@@ -1308,6 +1403,132 @@ const commands = {
         );
       })();
     }
+    if (sub === 'repo' || sub === 'repos') {
+      // the repositories the plan uses (docs/team-plans.md, Leaving, putting away, disk): one
+      // clone per repository on this devpod (src/repos.mjs), its checkout to read linked into
+      // the plan's folder; recorded by URL, so everyone (and another devpod) gets them
+      const what = pos.shift() || 'list';
+      const { root, planId, actor } = ctx();
+      // clones made behind ATF's back: taken in first when looking (src/planrepos.mjs)
+      const taken = ['list', 'hand-over', 'handover'].includes(what) ? takeInFoundQuietly(root, planId, actor) : [];
+      const st = loadPlan(root, planId);
+      view(st);
+      const projDir = path.dirname(root);
+      const entries = Object.values(st.repos ?? {});
+      const say = (l) => `  ${l.how === 'linked' || l.how === 'there' ? green('✓') : yellow('!')} ${l.name} ${dim(
+        { linked: `linked: ${l.read}`, there: l.read, clone: 'a clone of yours is here under that name: it stays (task directories use the shared clone)', taken: `the name is taken in ${projDir}: read it in ${l.read}` }[l.how],
+      )}`;
+      if (what === 'add') {
+        const arg = pos[0] ?? die('atf plan repo add <url or a clone of it> [--name <folder>] [--why "…"]');
+        let r;
+        try {
+          r = addPlanRepo(root, planId, actor, arg, { name: FLAGS.name || null, why: FLAGS.why ?? null });
+        } catch (e) {
+          die(e.message);
+        }
+        return out({ ok: true, ...r }, `${r.registered ? 'the plan’s now' : 'already the plan’s'}: ${bold(r.repo.name)} ${dim(r.repo.url)}\n${say(r.link)}`);
+      }
+      if (what === 'remove' || what === 'rm') {
+        const arg = pos[0] ?? die('atf plan repo remove <name or url>');
+        const e = entries.find((x) => x.name === arg || repoKey(x.url) === repoKey(arg)) ?? die(`not one of the plan's repositories: ${arg} (atf plan repo)`);
+        const key = repoKey(e.url);
+        const using = st.order.filter((id) => !['done', 'cancelled', 'failed'].includes(st.tasks[id].status) && (st.tasks[id].workspace?.repos ?? []).some((r) => repoKey(r.url) === key));
+        if (using.length) die(`${e.name} is changed by ${using.join(', ')} (a worktree in their directories): not removed while they are open`);
+        const at = path.join(projDir, e.name);
+        if (isRepoLink(at)) fs.unlinkSync(at);
+        transact(root, planId, actor, () => [{ type: 'plan.repo', data: { url: e.url, name: e.name, removed: true } }]);
+        return out({ ok: true, removed: e }, `${e.name}: no longer the plan’s ${dim('(its shared clone stays on this devpod)')}`);
+      }
+      if (what === 'sync') {
+        // each of the plan's repositories cloned (if missing) and linked here: after joining, on another devpod
+        const links = [];
+        const failed = [];
+        for (const e of entries) {
+          try {
+            links.push(linkRepo(projDir, e, { from: findClone(projDir, e.url)[0] ?? null }));
+          } catch (err) {
+            failed.push({ name: e.name, url: e.url, error: err.message });
+          }
+        }
+        return out({ ok: !failed.length, links, failed }, [...links.map(say), ...failed.map((f) => `  ${red('✗')} ${f.name} ${dim(f.error)}`)].join('\n') || dim('the plan lists no repositories (atf plan repo add <url>)'));
+      }
+      if (what === 'update') {
+        const list = pos[0] ? [entries.find((x) => x.name === pos[0] || repoKey(x.url) === repoKey(pos[0])) ?? die(`not one of the plan's repositories: ${pos[0]}`)] : entries;
+        const done = [];
+        for (const e of list) {
+          try {
+            done.push({ name: e.name, ...updateReading(e.url) });
+          } catch (err) {
+            done.push({ name: e.name, error: err.message });
+          }
+        }
+        return out({ ok: done.every((d) => !d.error), updated: done }, done.map((d) => (d.error ? `  ${red('✗')} ${d.name} ${dim(d.error)}` : `  ${green('✓')} ${d.name} ${dim(d.from === d.to ? `at ${d.to}, the latest` : `${d.from} → ${d.to}`)}`)).join('\n') || dim('no repositories'));
+      }
+      if (what === 'hand-over' || what === 'handover') {
+        // a plan's own clones handed over to the shared one: what they hold kept there, then
+        // they go and their paths link the checkout to read. Without --yes: what it would do.
+        const mine = ownClones(projDir, st);
+        let targets;
+        if (FLAGS.all) targets = mine;
+        else {
+          const arg = pos[0] ?? die('atf plan repo hand-over <clone> | --all [--yes]  (without --yes: what it would do)');
+          const p = [path.resolve(arg), path.resolve(projDir, arg)].find((x) => fs.existsSync(x));
+          const hit = mine.find((c) => c.at === p || c.name === arg || path.relative(projDir, c.at) === arg);
+          targets = [hit ?? (p ? { at: p } : die(`no clone of the plan's here: ${arg} (atf plan repo lists them)`))];
+        }
+        if (!targets.length) return out({ ok: true, clones: [] }, dim(`no clones of its own in ${projDir}`));
+        const human = humanSize;
+        const results = [];
+        const lines = [];
+        for (const c of targets) {
+          let r;
+          try {
+            r = FLAGS.yes ? handOver(c.at, { projDir }) : handOverReport(c.at, { projDir });
+          } catch (e) {
+            r = { ...handOverReport(c.at, { projDir }), error: e.message };
+          }
+          const rel = path.relative(projDir, r.at) || r.name;
+          if (r.done) {
+            const key = repoKey(r.url);
+            if (!(st.repos ?? {})[key]) transact(root, planId, actor, () => [{ type: 'plan.repo', data: { url: r.url, name: rel } }]);
+            st.repos = { ...(st.repos ?? {}), [key]: { url: r.url, name: rel } };
+          }
+          results.push(r);
+          const br = r.branches.map((b) => `${b.name}${b.how === 'same' || b.how === 'behind' ? '' : b.how === 'new' ? ` (${b.pushed ? 'copied' : 'not pushed: kept in the shared clone'})` : ` (${b.how})`}`);
+          const lost = r.ignored.filter((i) => !i.built);
+          lines.push(
+            `${r.done ? green('✓') : r.blockers.length || r.error ? red('✗') : yellow('·')} ${bold(rel)} ${dim(`${r.url ?? 'no origin'} · ${human(r.size)}`)}`,
+            `    branches: ${br.join(', ') || 'none'}${r.stashes ? ` · ${r.stashes} stash${r.stashes > 1 ? 'es' : ''} (kept as refs/atf/stash/${r.name}/…)` : ''}${r.tags ? ` · ${r.tags} tags` : ''}${r.current ? dim(` · checked out: ${r.current}`) : ''}`,
+            ...(r.ignored.length ? [`    ignored: ${r.ignored.map((i) => `${i.path} ${human(i.size)}${i.built ? dim(' (rebuilt)') : yellow(' (kept aside)')}`).join(', ')}`] : []),
+            ...r.blockers.map((b) => red(`    ${b}`)),
+            ...(r.error && !r.blockers.length ? [red(`    ${r.error}`)] : []),
+            r.done
+              ? green(`    handed over: ${human(r.freed)} freed; ${rel} links the checkout to read now${r.kept ? `; ${lost.map((i) => i.path).join(', ')} in ${path.relative(projDir, r.kept)}` : ''}`) + (r.current && r.branches.find((b) => b.name === r.current && b.how === 'new') ? dim(` (your ${r.current} is in the shared clone: continue it in a task directory, atf workspace <task> --repo ${rel} --branch ${r.current})`) : '')
+              : !r.blockers.length && !r.error
+                ? dim(`    with --yes: copied into the shared clone, then removed${lost.length ? ` (${lost.map((i) => i.path).join(', ')} moved to .atf/kept/${rel} first)` : ''}; up to ${human(r.size)} freed`)
+                : '',
+          );
+        }
+        const ok = results.every((r) => !r.blockers.length && !r.error);
+        if (FLAGS.yes && !ok) process.exitCode = 1; // asked to, and one was not handed over
+        return out({ ok, dry: !FLAGS.yes, clones: results }, lines.filter(Boolean).join('\n'));
+      }
+      if (what !== 'list') die(`atf plan repo [list|add|remove|sync|update|hand-over]: not ${what}`);
+      const found = foundRepos(projDir, st);
+      const rows = entries.map((e) => {
+        const at = path.join(projDir, e.name);
+        const here = isRepoLink(at) ? 'linked' : fs.existsSync(path.join(at, '.git')) ? 'clone' : 'missing';
+        return { ...e, key: repoKey(e.url), here };
+      });
+      return out(
+        { repos: rows, found, taken },
+        [
+          ...taken.map((t) => yellow(`  taken in: ${t.name}, found cloned into ${t.at}/ (the plan's now; atf plan repo hand-over ${t.at} gives it to the shared clone)`)),
+          ...rows.map((r) => `  ${r.here === 'missing' ? yellow('○') : green('●')} ${bold(r.name)} ${dim(r.url)}${r.why ? dim(` · ${r.why}`) : ''}${r.here === 'missing' ? yellow(' not here: atf plan repo sync') : ''}`),
+          ...found.map((f) => `  ${yellow('?')} ${f.name} ${dim(`${f.at}: cloned here, not the plan's (atf plan repo add ${path.relative(process.cwd(), f.at) || '.'})`)}`),
+        ].join('\n') || dim('the plan lists no repositories (atf plan repo add <url or a clone>)'),
+      );
+    }
     if (sub === 'join') {
       // a shared plan, here: in --dir (a project), else a new project in your projects folder
       const id = pos[0] ?? die('atf plan join <plan id> [--dir <folder>] [--from dir:<path>]');
@@ -1318,7 +1539,19 @@ const commands = {
         } catch (e) {
           die(e.message);
         }
-        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id}): ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
+        // its repositories: cloned here if missing, their checkouts to read linked into its folder
+        const repos = [];
+        try {
+          for (const e of Object.values(loadPlan(path.join(r.dir, '.atf'), id).repos ?? {}))
+            try {
+              repos.push(linkRepo(r.dir, e));
+            } catch (err) {
+              repos.push({ name: e.name, how: 'failed', error: err.message });
+            }
+        } catch {}
+        r.repos = repos;
+        if (repos.some((x) => x.how === 'failed')) r.note = `some of its repositories could not be cloned: ${repos.filter((x) => x.how === 'failed').map((x) => `${x.name} (${x.error})`).join('; ')}; atf plan repo sync tries again`;
+        return out({ ok: true, plan: id, ...r }, `joined ${bold(r.title)} (${id})${r.back ? ' again: on it again (others see it)' : ''}: ${r.events} events, in ${r.dir}\n${dim(`cd ${r.dir}; the sync process keeps it current (atf sync, or atf-web / atf-sessions start)`)}`);
       })();
     }
     if (sub === 'sync') {
@@ -1463,15 +1696,107 @@ const commands = {
         ].join('\n'),
       );
     }
+    if (sub === 'leave') {
+      // leave a shared plan (src/leave.mjs): what is yours settled first (each task given, each
+      // question redirected: atf give, atf question for; --to-nobody: the rest to nobody),
+      // then left, synced and removed here; without --yes: what it would do
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId, actor } = ctx();
+      if (FLAGS.yes && actor.role !== 'human' && actor.id !== HUMAN) die('leaving a plan is your person\'s own decision: they leave it (atf plan leave in their shell, or atf-web: Leave…)');
+      const email = currentPerson(root)?.email ?? null;
+      return (async () => {
+        const cwds = processCwds();
+        let r;
+        let done = null;
+        try {
+          if (FLAGS.yes) done = await leavePlan(root, planId, { actor, email, toNobody: !!FLAGS['to-nobody'], cwds });
+          else r = await leaveReport(root, planId, { email, cwds });
+        } catch (e) {
+          if (!e.report) die(e.message);
+          r = { ...e.report, error: e.message };
+          process.exitCode = 1;
+        }
+        if (done)
+          return out({ ok: true, ...done }, [
+            `${green('✓ left')} ${bold(planId)} ${dim(done.title ?? '')}`,
+            ...Object.entries(done.settled.tasks).map(([t, who]) => dim(`  ${t}: ${who ? shown(who) : 'nobody'}'s now`)),
+            ...Object.entries(done.settled.questions).map(([q, who]) => dim(`  ${q}: for ${who ? shown(who) : 'anyone'} now`)),
+            ...(done.removed.length ? [dim(`  task directories removed: ${done.removed.join(', ')}`)] : []),
+            ...(done.keptScratch ? [dim(`  its scratch folder kept aside: ${done.keptScratch}`)] : []),
+            dim(`others see you left; atf plan join ${planId} brings you back`),
+          ].join('\n'));
+        const n = r.theirs.tasks.length + r.theirs.questions.length;
+        const L = [
+          `${r.error ? red('✗ not left') : yellow('· leave')} ${bold(planId)} ${dim(r.title ?? '')}`,
+          ...(n ? [`  yours, to settle first (someone takes each, or nobody):`] : [dim('  nothing of yours is open in it')]),
+          ...r.theirs.tasks.map((t) => `    ${bold(t.id)} ${t.title} ${dim(`· ${t.status} · atf give ${t.id} <person|nobody>`)}`),
+          ...r.theirs.questions.map((q) => `    ${bold(q.id)} ${String(q.message).split('\n')[0].slice(0, 80)} ${dim(`· atf question for ${q.id} <person|->`)}`),
+          ...(r.dirs.length ? [dim(`  its task directories here go: ${r.dirs.map((x) => x.task).join(', ')}`)] : []),
+          ...r.blockers.map((b) => red(`  ${b}`)),
+          ...(r.error && !r.blockers.length ? [red(`  ${r.error}`)] : []),
+          !r.blockers.length ? dim(`with --yes: left (others see it), synced, removed here${n ? '; --to-nobody: what is not settled goes to nobody' : ''}`) : '',
+        ];
+        return out({ ok: !r.blockers.length && !r.error, dry: !FLAGS.yes, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) }, L.filter(Boolean).join('\n'));
+      })();
+    }
+    if (sub === 'away') {
+      // put away on this devpod (src/away.mjs): its task directories go (open tasks' too, only
+      // what can be rebuilt), a shared plan's local copy too but a stub; without --yes: what
+      // it would do
+      if (pos[0]) FLAGS.plan = pos[0];
+      const { root, planId } = ctx();
+      return (async () => {
+        const cwds = processCwds();
+        let r;
+        try {
+          r = FLAGS.yes ? await putAway(root, planId, { cwds, person: currentPerson(root)?.email ?? null }) : await putAwayReport(root, planId, { cwds });
+        } catch (e) {
+          r = e.report ?? { plan: planId, blockers: [e.message], dirs: [] };
+          process.exitCode = 1;
+        }
+        const L = [
+          `${r.done ? green('✓ put away') : r.blockers.length ? red('✗ stays') : yellow('· put away')} ${bold(planId)} ${dim(r.title ?? '')}`,
+          ...r.dirs.map((x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${humanSize(x.size)}${x.kept.length ? ` · kept aside: ${x.kept.map((k) => k.path).join(', ')}` : ''}`)}`),
+          ...(r.shared || r.backedUp ? [dim(`  its documents (${r.shared ? 'in the database' : 'in your backup'}, fetched again on continue) · ${humanSize(r.copy ?? 0)}`)] : []),
+          dim('  read-only until continued (atf plan show still works)'),
+          ...(r.scratch ? [dim(`  scratch kept (only this devpod has it) · ${humanSize(r.scratch)}`)] : []),
+          ...r.blockers.map((b) => red(`  ${b}`)),
+          r.done
+            ? green(`${humanSize(r.freed)} freed. atf plan continue ${planId} brings it back, its open tasks' directories too`)
+            : !r.blockers.length
+              ? dim(`with --yes: put away, up to ${humanSize(r.freed)} freed (atf plan continue ${planId} brings it back)`)
+              : '',
+        ];
+        return out({ ok: !r.blockers.length, dry: !FLAGS.yes, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) }, L.filter(Boolean).join('\n'));
+      })();
+    }
+    if (sub === 'continue') {
+      // back from put away: a shared plan fetched again, the stub gone
+      const { root, actor } = ctx({ needPlan: false });
+      const id = pos[0] || FLAGS.plan || die('atf plan continue <plan>  (atf plan list shows those put away)');
+      if (!isAway(root, id)) die(`${id} is not put away here`);
+      return (async () => {
+        const r = await continuePlan(root, id, { actor, person: currentPerson(root) }).catch((e) => die(e.message));
+        setCurrentPlan(root, id);
+        return out({ ok: true, ...r }, [`${green('✓')} ${bold(id)} continued${r.shared ? ` · ${r.events} events` : ''}${r.restored.length ? ` · task directories back: ${r.restored.map((x) => x.task).join(', ')}` : ''}`, ...r.restored.filter((x) => x.files.length).map((x) => dim(`  ${x.task}: set aside before, back: ${x.files.join(', ')}`)), ...r.restored.filter((x) => x.stillKept.length).map((x) => yellow(`  ${x.task}: still kept aside (there already): ${x.stillKept.join(', ')}`)), ...r.failed.map((x) => yellow(`  ${x.task}: ${x.error}`))].join('\n'));
+      })();
+    }
     if (sub === 'list') {
       const { root } = ctx({ needPlan: false });
       const cur = getCurrentPlan(root);
       const plans = listPlanIds(root).map((id) => {
         const s = loadPlan(root, id);
-        return { id, title: s.title, status: s.status, progress: s.progress, total: s.total, updated_at: s.updated_at, current: id === cur };
+        return { id, title: s.title, status: s.status, progress: s.progress, total: s.total, updated_at: s.updated_at, current: id === cur, away: awayOf(root, id) };
       });
-      plans.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-      return out(plans, plans.map((p) => `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`).join('\n') || 'no plans');
+      // shared plans put away: only their stub here
+      for (const a of awayPlans(root)) if (!plans.some((p) => p.id === a.id)) plans.push({ id: a.id, title: a.title, status: null, progress: 0, total: 0, updated_at: a.at, current: a.id === cur, away: a });
+      plans.sort((a, b) => !!a.away - !!b.away || (b.updated_at || '').localeCompare(a.updated_at || ''));
+      return out(
+        plans,
+        plans
+          .map((p) => (p.away ? dim(`  ${p.id} ${p.title} · put away ${ago(p.away.at)}${p.away.shared ? ' (shared: fetched again on continue)' : p.away.backedUp ? ' (backed up: its documents fetched again on continue)' : ''} · atf plan continue ${p.id}`) : `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`))
+          .join('\n') || 'no plans',
+      );
     }
     if (sub === 'use') {
       const { root } = ctx({ needPlan: false });
@@ -1574,15 +1899,104 @@ const commands = {
       // closing a plan is the human's decision: an agent (the coordinator) records theirs
       const relay = relayed(actor);
       const closing = !['active', 'paused'].includes(pos[0]);
+      const reopening = pos[0] === 'active' && ['completed', 'failed', 'cancelled'].includes(loadPlan(root, planId).status);
       if (pos[0] === 'paused' && loadPlan(root, planId).shared) die(SHARED_NO_PAUSE(loadPlan(root, planId).title));
       if (closing && !relay && actor.id !== HUMAN && actor.role !== 'human' && !FLAGS.force)
         die(`closing the plan is the human's decision: ask them (in your chat) whether to set it ${pos[0]}; when they agree, record it: atf plan status ${pos[0]} --relay "<their words>" -m "<summary>". They can also close it themselves (the board: c).`);
       transact(root, planId, actor, () => [{ type: 'plan.status', data: { status: pos[0], ...(FLAGS.message || relay ? { message: FLAGS.message || relay.quote } : {}), ...(relay ? { relayed: relay } : {}) } }]);
-      return out({ ok: true }, `plan ${planId}: ${pos[0]}`);
+      // closed: its task directories here are offered (they can all go now, open tasks' too)
+      const left = closing ? leftOnDisk(root, loadPlan(root, planId)) : null;
+      // reopened: its open tasks' directories removed at closing made again (src/workspace.mjs)
+      const back = reopening ? remakeTaskDirs(root, planId, loadPlan(root, planId), { email: currentPerson(root)?.email ?? null }) : null;
+      if (back) return out({ ok: true, ...back }, [`plan ${planId}: ${pos[0]}`, ...(remadeText(back) ? [dim(remadeText(back))] : [])].join('\n'));
+      return out({ ok: true, ...(left ? { disk: left } : {}) }, [`plan ${planId}: ${pos[0]}`, ...(left ? [dim(`${left.count} task director${left.count > 1 ? 'ies' : 'y'} still here (${humanSize(left.size)}): ${left.canGo ? `atf disk remove --can-go frees ${humanSize(left.goes)}${left.canGo < left.count ? ` (${left.count - left.canGo} stay${left.count - left.canGo > 1 ? '' : 's'}: atf disk says why)` : ''}` : 'they stay for now (atf disk says why)'}`)] : [])].join('\n'));
     }
     die(`unknown plan subcommand: ${sub}`);
   },
 
+  disk(pos) {
+    // what a plan takes on this devpod (docs/team-plans.md, Leaving, putting away, disk): its
+    // task directories with their size and whether each can go; --all: every plan here and
+    // the shared clones. remove: task directories, only what can be rebuilt (without --yes:
+    // what it would do)
+    const [what = 'list', ...rest] = pos;
+    const cwds = processCwds();
+    const stateOf = (x) => (!x.here ? dim('not on this devpod') : !x.finished && !x.closed && !x.canGo ? dim(`open (${x.status}): its agent works here${x.holds.length ? ` (${x.holds.join('; ')})` : `; atf disk remove ${x.task} --open, or put the plan away`}`) : x.canGo ? green(`can go${x.repos.length ? ` (${[...new Set(x.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ')})` : ''}`) : red(`stays: ${x.holds.join('; ')}`));
+    const rowOf = (x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${x.here ? humanSize(x.size) : '-'}`)} · ${stateOf(x)}${x.kept.length ? dim(` · kept aside when removed: ${x.kept.map((k) => k.path).join(', ')}`) : ''}`;
+    if (what === 'remove') {
+      const { root, planId, actor } = ctx();
+      takeInFoundQuietly(root, planId, actor); // before any cleanup: what was cloned behind ATF's back is known
+      const st = loadPlan(root, planId);
+      const all = planDisk(root, st, { cwds, open: !!FLAGS.open }).filter((x) => x.here);
+      const ids = rest.map((p) => canonItem(st, p) ?? die(`unknown task: ${p}`));
+      // a task's parts work in its directory: the directory is the unit, named by its task
+      const targets = FLAGS['can-go'] ? all.filter((x) => x.canGo) : ids.map((id) => all.find((x) => x.task === id) ?? die(`${id} has no task directory on this devpod`));
+      if (!targets.length) return out({ ok: true, dirs: [] }, dim(FLAGS['can-go'] ? 'no task directories that can go (finished tasks; an open one: by name, with --open)' : 'atf disk remove <task>… [--open] | --can-go [--yes]'));
+      const res = [];
+      for (const x of targets) {
+        if (!FLAGS.yes || !x.canGo) {
+          res.push(x);
+          continue;
+        }
+        try {
+          res.push({ ...x, ...removeTaskDir(x.dir, { projDir: path.dirname(root), cwds }) });
+        } catch (e) {
+          res.push({ ...x, error: e.message });
+        }
+      }
+      const ok = res.every((x) => x.canGo && !x.error);
+      if (FLAGS.yes && !ok) process.exitCode = 1;
+      const freed = res.reduce((n, x) => n + (x.removed ? x.freed : 0), 0);
+      return out(
+        { ok, dry: !FLAGS.yes, dirs: res, freed },
+        [
+          ...res.map((x) => (x.removed ? `  ${green('✓')} ${bold(x.task)} ${x.name} ${dim(`removed, ${humanSize(x.freed)} freed${x.keptAt ? `; ${x.kept.map((k) => k.path).join(', ')} in ${path.relative(path.dirname(root), x.keptAt)}` : ''}`)}` : rowOf(x))),
+          FLAGS.yes ? (freed ? green(`${humanSize(freed)} freed. ${['completed', 'failed', 'cancelled'].includes(st.status) ? 'Reopening the plan brings its open tasks\' back' : 'A directory comes back when someone starts on its task (atf workspace <task>)'}`) : '') : dim('with --yes: removed (their branches stay in the clones; atf workspace <task> makes one again)'),
+        ].filter(Boolean).join('\n'),
+      );
+    }
+    if (what !== 'list') die(`atf disk [--all] | atf disk remove <task>… | --can-go [--yes]: not ${what}`);
+    // the plans: this one, or every plan on this devpod
+    const plans = [];
+    const here = (() => {
+      try {
+        return FLAGS.all ? null : ctx();
+      } catch {
+        return null;
+      }
+    })();
+    if (here?.planId) takeInFoundQuietly(here.root, here.planId, here.actor);
+    if (here?.planId) plans.push({ root: here.root, id: here.planId, st: loadPlan(here.root, here.planId) });
+    else
+      for (const root of knownRoots())
+        for (const id of listPlanIds(root))
+          try {
+            plans.push({ root, id, st: loadPlan(root, id) });
+          } catch {}
+    const json = { plans: [], shared: null };
+    const L = [];
+    for (const p of plans) {
+      const dirs = planDisk(p.root, p.st, { cwds });
+      const clones = ownClones(path.dirname(p.root), p.st).map((c) => ({ ...c, size: sizeOf(c.at) }));
+      json.plans.push({ root: p.root, plan: p.id, title: p.st.meta?.title ?? null, dirs, clones });
+      if (!dirs.length && !clones.length && plans.length > 1) continue;
+      const total = dirs.reduce((n, x) => n + x.size, 0) + clones.reduce((n, c) => n + c.size, 0);
+      L.push(`${bold(p.id)} ${dim(`${p.st.meta?.title ?? ''} · ${path.dirname(p.root)} · ${humanSize(total)}`)}`);
+      if (dirs.length) L.push(...dirs.map(rowOf));
+      else L.push(dim('  no task directories'));
+      if (clones.length) L.push(...clones.map((c) => `  ${yellow('clone')} ${path.relative(path.dirname(p.root), c.at)} ${dim(`· ${humanSize(c.size)} · its own: atf plan repo hand-over gives it to the shared one`)}`));
+    }
+    if (FLAGS.all || !here?.planId) {
+      json.shared = sharedDisk();
+      if (json.shared.length) {
+        L.push('', `${bold('shared clones')} ${dim(`${reposDir()} · ${humanSize(json.shared.reduce((n, s) => n + s.size, 0))}`)}`);
+        for (const s of json.shared) L.push(`  ${s.key} ${dim(`· ${humanSize(s.size)} · ${s.worktrees.length} task director${s.worktrees.length === 1 ? 'y' : 'ies'}${s.fetched ? ` · fetched ${ago(new Date(s.fetched).toISOString())}` : ''}`)}`);
+      }
+    }
+    const canGo = json.plans.flatMap((p) => p.dirs).filter((x) => x.here && x.canGo);
+    if (canGo.length) L.push('', dim(`${canGo.length} task director${canGo.length === 1 ? 'y' : 'ies'} can go (${humanSize(canGo.reduce((n, x) => n + x.size, 0))}): atf disk remove <task>… | --can-go`));
+    return out(json, L.join('\n') || dim('nothing on this devpod'));
+  },
   workspace(pos) {
     // a directory per task (docs/team-plans.md): a worktree per repository, one branch
     const { root, planId, actor } = ctx();
@@ -1615,7 +2029,9 @@ const commands = {
       [
         `${bold(id)} ${r.dir} ${dim(`branch ${r.record.branch}`)}`,
         ...r.made.map((m) => `  ${green('✓')} ${m.name} ${dim(m.how)}`),
-        ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`no clone of ${m.url} in ${path.dirname(root)}: clone it there, or atf workspace ${id} --repo <your clone>`)}`),
+        ...(r.restored.length ? [`  ${green('✓')} set aside before, back: ${r.restored.join(', ')}`] : []),
+        ...(r.stillKept.length ? [yellow(`  still in ${path.join(path.dirname(root), '.atf', 'kept', path.basename(r.dir))} (there already, or its repository not made): ${r.stillKept.join(', ')}`)] : []),
+        ...r.missing.map((m) => `  ${yellow('✗')} ${m.name} ${dim(`${m.url} could not be cloned (${m.error ?? "no access"}): check you can reach it, or atf workspace ${id} --repo <a clone of it>`)}`),
         dim(`agents for ${id} and its subtasks start here`),
       ].join('\n'),
     );
@@ -1638,6 +2054,158 @@ const commands = {
     clearInterval(alive);
     await s.stop();
     process.exit(0);
+  },
+
+  async backup(pos) {
+    // backing up your private plans (docs/team-plans.md, src/backup.mjs): opt-in, encrypted
+    // here for the team's database; the passphrase is asked only when you turn it on
+    const sub = pos.shift() || 'status';
+    const agent = process.env.ATF_ROLE && process.env.ATF_ROLE !== 'human';
+    if (agent && ['on', 'off', 'passphrase', 'restore'].includes(sub)) die(`backing up, what is left out of it, and its passphrase are your person's own: they run atf backup ${sub} in their shell`);
+    const to = FLAGS.to || backupSettings().to || 'postgres';
+    const person = keyPerson(to) ?? currentPerson(process.cwd())?.email ?? null; // as turned on, else you here
+    const root = findRoot();
+    // a plan named: left out, or taken in again (its own backup.json)
+    if ((sub === 'on' || sub === 'off') && pos[0]) {
+      if (!root) die('not in an ATF project');
+      const id = pos[0];
+      if (!listPlanIds(root).includes(id)) die(`no plan ${id} here`);
+      if (isShared(root, id)) die(`${id} is shared: the team's database holds it already, it is not backed up`);
+      setLeftOut(root, id, sub === 'off');
+      return out({ ok: true, plan: id, leftOut: sub === 'off' }, sub === 'off' ? `${id} is left out of backing up: nothing more of it goes (what is backed up stays)` : `${id} is backed up again${backupOn() ? '' : ' (when backing up is on: atf backup on)'}`);
+    }
+    if (sub === 'restore') {
+      // your backed-up plans on this devpod (a new one): listed by title; one, or --all,
+      // brought back as private plans; the passphrase first when the key is not here
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      try {
+        const rec = await target.getKey();
+        if (!rec) die('nothing is backed up: backing up was never turned on (atf backup on)');
+        let key = keyHere(to);
+        if (!key || fingerprint(key) !== rec.fingerprint) {
+          await turnOn(target, askSecret); // unlocks the key (asks for the passphrase), on from here
+          key = keyHere(to);
+        }
+        const plans = await backedUpPlans(target, key);
+        const here = (id) => (root && listPlanIds(root).includes(id) ? root : null);
+        const want = FLAGS.all ? plans.filter((x) => !here(x.id)) : pos[0] ? plans.filter((x) => x.id === pos[0]) : null;
+        if (!want) {
+          const rows = plans.map((x) => ({ ...x, here: !!here(x.id) }));
+          return out(
+            { ok: true, plans: rows },
+            rows.length
+              ? [bold('backed up') + dim(' (atf backup restore <plan> | --all [--dir <folder>])'), ...rows.map((x) => `  ${x.id}  ${x.title}${dim(` · ${x.status ?? '?'} · ${x.events} events${x.at ? ` · ${x.at}` : ''}`)}${x.here ? green(' · here') : ''}`)].join('\n')
+              : 'nothing backed up yet',
+          );
+        }
+        if (pos[0] && !want.length) die(`no backed-up plan ${pos[0]} (atf backup restore: the list)`);
+        const done = [];
+        for (const x of want) done.push(await restorePlan(target, key, { id: x.id, title: x.title, dir: FLAGS.dir ?? null, current: want.length === 1 }));
+        return out(
+          { ok: true, restored: done },
+          done.length
+            ? done.map((r) => `${r.title} (${r.id}) is back in ${r.dir}: its log and documents; backing it up goes on. Task directories come with \`atf workspace <task>\``).join('\n')
+            : 'all of them are here already',
+        );
+      } catch (e) {
+        die(e.message);
+      } finally {
+        await target.close();
+      }
+    }
+    if (sub === 'now') {
+      // the private plans here, synced now (the sync process does it all along)
+      if (!backupOn()) die('backing up is off: atf backup on');
+      const key = keyHere(to);
+      if (!key) die('no key on this devpod: atf backup on (asks for your passphrase)');
+      if (!root) die('not in an ATF project');
+      const ids = FLAGS.plan ? [FLAGS.plan] : listPlanIds(root).filter((id) => backedUp(root, id));
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      const remote = backupRemote(target, key);
+      const res = [];
+      try {
+        for (const id of ids) {
+          if (!backedUp(root, id)) {
+            res.push({ plan: id, ok: false, error: isShared(root, id) ? 'shared: not backed up' : 'left out, or put away' });
+            continue;
+          }
+          const r = await syncShared(root, id, remote, resolveActor({ id: 'human', role: 'human' }), currentPerson(root));
+          res.push({ plan: id, ok: r.ok, pushed: r.pushed ?? 0, fetched: r.fetched ?? 0, error: r.error ?? null });
+        }
+      } finally {
+        await target.close();
+      }
+      return out({ ok: res.every((r) => r.ok), plans: res }, res.length ? res.map((r) => (r.ok ? `${r.plan}: backed up${r.pushed ? ` (${r.pushed} new)` : ''}${r.fetched ? `, ${r.fetched} from another devpod` : ''}` : red(`${r.plan}: ${r.error}`))).join('\n') : 'no private plan here to back up');
+    }
+    if (sub === 'on' || sub === 'passphrase') {
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      try {
+        const r = sub === 'on' ? await turnOn(target, askSecret) : await newPassphrase(target, askSecret);
+        if (sub === 'passphrase') return out({ ok: true, ...r }, `a new passphrase for your backups (${r.where}): the same key, locked again; nothing re-encrypted`);
+        return out(
+          { ok: true, ...r, keyFile: keyFile() },
+          r.first
+            ? `backing up is on (${r.where}): your private plans' logs and documents, encrypted here; the key is kept in ${keyFile()} (only you can read it). There is no reset: a lost passphrase cannot be recovered, by ATF or by anyone; keep it in a password manager.`
+            : `backing up is on (${r.where}), with the key set up before; it is kept in ${keyFile()}`,
+        );
+      } catch (e) {
+        die(e.message);
+      } finally {
+        await target.close();
+      }
+    }
+    if (sub === 'off') {
+      // your private plans are no longer backed up; what is backed up stays, and the key here
+      // (on again: no passphrase)
+      setBackupSettings({ enabled: false });
+      return out({ ok: true, enabled: false }, 'backing up is off: nothing more goes; what is backed up stays (atf backup on again: no passphrase asked on this devpod)');
+    }
+    if (sub === 'status') {
+      const set = backupSettings();
+      const r = { enabled: set.enabled === true, to, keyHere: !!keyHere(to), keyThere: null, matches: null, error: null };
+      if (r.enabled || r.keyHere) {
+        const target = await backupTarget(to, { person }).catch((e) => ((r.error = e.message), null));
+        try {
+          const rec = target && (await target.getKey());
+          r.keyThere = target ? !!rec : null;
+          r.where = target?.where;
+          if (rec && r.keyHere) r.matches = fingerprint(keyHere(to)) === rec.fingerprint;
+        } catch (e) {
+          r.error = e.message;
+        } finally {
+          await target?.close();
+        }
+      }
+      const lines = [
+        r.enabled ? `${green('backing up is on')} (${r.where ?? to})` : `backing up is off${r.keyThere || r.keyHere ? ' (set up before: atf backup on)' : ' (atf backup on: your private plans, encrypted, to the team\'s database)'}`,
+        ...(r.error ? [red(`not reachable: ${r.error}`)] : []),
+        ...(r.matches === false ? [red('the key here is not the one there: atf backup on (asks for your passphrase)')] : []),
+        ...(r.enabled && !r.keyHere ? [yellow('no key on this devpod: atf backup on (asks for your passphrase)')] : []),
+      ];
+      // the private plans here: backed up up to when, what is still only here
+      const plans = root
+        ? listPlanIds(root)
+            .filter((id) => !isShared(root, id))
+            .map((id) => {
+              const st = syncState(root, id);
+              return { plan: id, backedUp: backedUp(root, id), leftOut: leftOut(root, id), at: st.at, pending: backedUp(root, id) ? pendingOf(root, id).length : null, error: st.error, since: st.since };
+            })
+        : [];
+      r.plans = plans;
+      if (r.enabled)
+        for (const x of plans)
+          lines.push(
+            x.leftOut
+              ? dim(`  ${x.plan}: left out`)
+              : !x.backedUp
+                ? dim(`  ${x.plan}: put away here`)
+                : x.error
+                  ? yellow(`  ${x.plan}: not backed up since ${x.since} (${x.error})${x.pending ? `; ${x.pending} only here` : ''}`)
+                  : `  ${x.plan}: ${x.at ? `backed up ${x.at}` : 'not yet'}${x.pending ? yellow(`; ${x.pending} only here`) : ''}`,
+          );
+      return out({ ok: true, ...r }, lines.join('\n'));
+    }
+    die('atf backup [status] | on [<plan>] [--to postgres] | off [<plan>] | now [--plan <id>] | restore [<plan> | --all] [--dir <folder>] | passphrase');
   },
 
   async team(pos) {

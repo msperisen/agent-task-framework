@@ -244,6 +244,7 @@ function settingRow(v, s) {
   // team mode off: of the Team section only its switch
   if (s.path[0] === 'team' && s.path[1] !== 'enabled' && v.scope === 'user' && valueOf(v.rt, ['team', 'enabled']) !== true) return '';
   if (s.type === 'teamcheck') return teamCheck(v, s);
+  if (s.type === 'backup') return backupPanel(v, s);
   const rt = v.rt;
   const cur = valueOf(rt, s.path);
   const shown = cur === undefined ? s.default : cur;
@@ -294,6 +295,59 @@ function teamCheck(v, s) {
   const ctl = h('span', { class: 'tx' }, h('button', { class: 'btn', disabled: r === 'running' ? true : null, onclick: run }, r === 'running' ? 'Checking…' : 'Check'));
   const steps = r && r !== 'running' ? h('ul', { class: 'checks' }, r.steps.map((x) => h('li', { class: x.ok ? 'ok' : 'err' }, `${x.ok ? '✓' : '✗'} ${x.what}`))) : '';
   return h('div', {}, row(s.label, ctl, { src: r && r !== 'running' ? (r.ok ? 'all good' : 'see below') : '' }, s.help, null, false), steps);
+}
+/**
+ * Settings › Backup (src/backup.mjs): off until turned on; the passphrase asked only then
+ * (twice the first time; once to unlock the key on a new devpod), never kept by the page.
+ */
+function backupPanel(v, s) {
+  const rt = v.rt;
+  const load = () => {
+    rt.backup = 'loading';
+    api('backup')
+      .then((x) => ((rt.backup = x), redraw(v)))
+      .catch((e) => ((rt.backup = { ok: false, error: e.message }), redraw(v)));
+  };
+  if (rt.backup === undefined) load();
+  const b = rt.backup === 'loading' || !rt.backup ? null : rt.backup;
+  const say = (msg, err = false) => ((rt.backupSaid = { msg, err }), redraw(v));
+  const act = (body, done) => {
+    rt.backupBusy = true;
+    redraw(v);
+    api('backup', body)
+      .then((x) => {
+        rt.backupBusy = false;
+        if (x.ok === false) return say(x.message, true);
+        say(done(x));
+        load();
+      })
+      .catch((e) => ((rt.backupBusy = false), say(e.message, true)));
+  };
+  const pw = (cls, ph) => h('input', { class: `field ${cls}`, type: 'password', placeholder: ph, autocomplete: 'off', spellcheck: 'false' });
+  const val = (box, cls) => box.querySelector(`.${cls}`)?.value ?? '';
+  let body;
+  if (!b) body = h('p', { class: 'meta' }, 'looking…');
+  else if (b.error && !b.keyHere) body = h('p', { class: 'meta err' }, `The team’s server is not reachable: ${b.error}. Set it up under Team first.`);
+  else if (b.enabled && b.keyHere && b.matches !== false) {
+    // on: off, or a new passphrase
+    const box = h('div', { class: 'bkchange' }, pw('bk-cur', 'current passphrase'), pw('bk-new', 'new passphrase'), pw('bk-again', 'the same again'), h('button', { class: 'btn', onclick: () => act({ action: 'passphrase', current: val(box, 'bk-cur'), next: val(box, 'bk-new'), again: val(box, 'bk-again') }, () => 'A new passphrase: the same key, locked again.') }, 'Change passphrase'));
+    body = h('div', {},
+      h('p', {}, h('b', { class: 'c-green' }, 'On'), ` · ${b.where ?? b.to}${b.error ? ` · not reachable now: ${b.error}` : ''}`),
+      h('div', { class: 'toolbar' }, h('button', { class: 'btn', disabled: rt.backupBusy ? true : null, onclick: () => act({ action: 'off' }, () => 'Backing up is off: nothing more goes; what is backed up stays.') }, 'Turn off'), h('button', { class: 'btn', onclick: () => ((rt.backupChange = !rt.backupChange), redraw(v)) }, 'Change passphrase…')),
+      rt.backupChange ? box : '');
+  } else if (b.keyThere && (!b.keyHere || b.matches === false)) {
+    // set up before (another devpod): the passphrase unlocks the key here
+    const box = h('div', { class: 'bkchange' }, pw('bk-pass', 'your backup passphrase'), h('button', { class: 'btn primary', disabled: rt.backupBusy ? true : null, onclick: () => act({ action: 'on', passphrase: val(box, 'bk-pass') }, () => 'Backing up is on, with the key set up before.') }, 'Unlock and turn on'));
+    body = h('div', {}, h('p', {}, 'Set up before (on another devpod): your passphrase unlocks the key here.'), box);
+  } else if (b.keyThere || b.keyHere) {
+    body = h('div', {}, h('p', {}, 'Off. The key is here: turning it on asks nothing.'), h('button', { class: 'btn primary', disabled: rt.backupBusy ? true : null, onclick: () => act({ action: 'on' }, () => 'Backing up is on.') }, 'Turn on'));
+  } else {
+    // the first time: a passphrase, twice
+    const box = h('div', { class: 'bkchange' }, pw('bk-pass', 'a passphrase (12 characters or more)'), pw('bk-again', 'the same again'), h('button', { class: 'btn primary', disabled: rt.backupBusy ? true : null, onclick: () => act({ action: 'on', passphrase: val(box, 'bk-pass'), again: val(box, 'bk-again') }, () => 'Backing up is on. Keep the passphrase in a password manager: there is no reset.') }, 'Turn on'));
+    body = h('div', {}, h('p', {}, 'Off. Turning it on asks for a passphrase: it locks the key your backups are encrypted with. ', h('b', {}, 'There is no reset'), ': a lost passphrase cannot be recovered, by ATF or by anyone.'), box);
+  }
+  const said = rt.backupSaid ? h('p', { class: `meta${rt.backupSaid.err ? ' err' : ''}` }, rt.backupSaid.msg) : '';
+  return h('div', { class: 'srow wide' }, h('div', { class: 'lab' }, s.label), h('div', {}, body, said), h('div', { class: 'help' }, s.help));
 }
 /** Settings › Workspaces: each one found (where from, its version), a switch each; what did not load, and why. */
 function workspacesEditor(v, s) {

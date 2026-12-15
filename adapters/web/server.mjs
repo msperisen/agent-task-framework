@@ -32,6 +32,19 @@
 //                           text | title, goal, docs, kind, model, thinking, start}: the folder
 //                           made an ATF project if it is none, then a new-plan coordinator to
 //                           talk it through, or the plan created (and its coordinator started)
+//   GET  /api/disk          a plan's task directories here: size, whether each can go (src/disk.mjs)
+//   POST /api/disk/remove   {root, plan, tasks | canGo}: removed, only what can be rebuilt
+//   POST /api/repos/add     {root, plan, repo, why?}: the plan uses it (src/planrepos.mjs)
+//   GET  /api/backup        backing up your private plans (src/backup.mjs): on, where, the key
+//   POST /api/backup        {action: on {passphrase, again} | off | passphrase {current, next,
+//                           again} | plan {root, plan, off}}: the person's own (atf-web is theirs)
+//   GET  /api/leave         {root, plan}: what leaving the shared plan would do (src/leave.mjs)
+//   POST /api/leave         {root, plan, settle: {tasks, questions}}: left, synced, removed here
+//   GET  /api/handover      {root, plan, at}: what handing the plan's own clone over would do
+//   POST /api/handover      {root, plan, at}: handed over to the shared clone (src/repos.mjs)
+//   GET  /api/away          what putting a plan away would do (src/away.mjs)
+//   POST /api/away          {root, plan}: put away on this devpod
+//   POST /api/continue      {root, plan}: back (a shared plan fetched again)
 //   GET  /api/workspaces    the workspaces (docs/workspaces-design.md) besides the cockpit: built
 //                           in (./workspaces/<name>) and yours (~/.config/atf/workspaces/<name>);
 //                           their files are served at /ws/<name>/<file>
@@ -63,7 +76,11 @@ import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
 import { brief, fold, HUMAN, isPersonId } from '../../src/core.mjs';
 import { attentionOf, liveAgent } from '../../src/attention.mjs';
-import { humanAction, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
+import { humanAction, humanActor, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
+import { addPlanRepo, ownClonesOf, takeInFoundQuietly } from '../../src/planrepos.mjs';
+import { leavePlan, leaveReport } from '../../src/leave.mjs';
+import { answersOf, backupOn, backupSettings, backupStatus, backupTarget, keyPerson, newPassphrase, planBackupState, setBackupSettings, setLeftOut, turnOn } from '../../src/backup.mjs';
+import { handOver, handOverReport } from '../../src/repos.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
 import { shapeTask } from './starters.mjs';
 import { SETTINGS, SCOPES, harnessAt, readScope, checkChange, applyChanges, checkText, workspaceSettings, workspaceValues } from '../../src/settings.mjs';
@@ -88,6 +105,8 @@ import { currentPerson, forgetPerson, personName, personNames, showPersons } fro
 import { remoteFromArg } from '../../src/share.mjs';
 import { syncRunning } from '../../src/syncd.mjs';
 import { repositoriesOf, workspacesOf } from '../../src/workspace.mjs';
+import { leftOnDisk, planDisk, processCwds, removeTaskDir } from '../../src/disk.mjs';
+import { awayOf, awayPlans, continuePlan, putAway, putAwayReport } from '../../src/away.mjs';
 import { codeSig } from '../../src/sessiond.mjs';
 import { teamEnabled } from '../../src/team.mjs';
 
@@ -550,7 +569,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const persons = Object.fromEntries(Object.values(st.actors ?? {}).filter((x) => x.person).map((x) => [x.id, x.person]));
     // where its tasks worked (docs/team-plans.md, Repositories), whether each is on this devpod
     const repositories = repositoriesOf(st, root).map(({ key, ...r }) => r);
-    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories };
+    // who left it (src/leave.mjs): still named in its log, not offered as someone to give to
+    return { me: me?.email ?? null, names, show: showPersons(st, me), shared, workspaces: ws.list, sameRepo: ws.shared, persons, repositories, left: Object.keys(st.left ?? {}) };
   }
 
   /** `only`: the keys of the plans to send (the others the page has: {key, same: true}). */
@@ -559,16 +579,26 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     const projects = roots().map((root) => {
       const plans = listPlanIds(root).map((id) => {
         const key = `${root}#${id}`;
+        // put away on this devpod (src/away.mjs): listed as such, off what needs you
+        const away = awayOf(root, id);
+        if (away) {
+          const st = plan(root, id);
+          return { key, root, id, open: false, away, summary: { title: st.title, status: st.status, progress: st.progress, total: st.total, updated_at: st.updated_at } };
+        }
+        // a private plan's backup (src/backup.mjs): when, what is only here; null: shared, or off
+        const backup = backupOn() ? planBackupState(root, id) : null;
         if (only && !only.has(key)) {
           const st = plan(root, id);
-          if (['active', 'paused'].includes(st.status)) return { key, root, id, open: true, same: true };
+          if (['active', 'paused'].includes(st.status)) return { key, root, id, open: true, same: true, ...(backup ? { backup } : {}) };
         }
         const v = planView(root, id, lv, only?.get(key) ?? null);
-        if (v.open) return v;
+        if (v.open) return backup ? { ...v, backup } : v;
         // a closed plan: enough to list it
         const { st } = v;
         return { key: v.key, root, id, open: false, summary: { title: st.title, status: st.status, progress: st.progress, total: st.total, updated_at: st.updated_at } };
       });
+      // shared plans put away: only their stub here (no log)
+      for (const a of awayPlans(root)) if (!plans.some((x) => x.id === a.id)) plans.push({ key: `${root}#${a.id}`, root, id: a.id, open: false, away: a, summary: { title: a.title, status: null, progress: 0, total: 0, updated_at: a.at } });
       return { root, dir: path.dirname(root), name: path.basename(path.dirname(root)), repo: repoOf(root), plans };
     });
     // coordinators started for a new plan that has not been created yet: their terminals
@@ -855,13 +885,16 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const settings = workspaceSettings(name, String(m.title || name).slice(0, 40), m.settings);
           decls.set(name, settings);
           if (!all && off.includes(name)) continue;
-          out.set(name, { name, dir, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file' || k === 'folder') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, order: Number.isFinite(m.order) ? m.order : 100, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file' || k === 'folder') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
       }
     }
-    return { decls, workspaces: [...out.values()].map(({ dir, server, ...w }) => w), errors, dirs: new Map([...out].map(([n, w]) => [n, w.dir])), servers: new Map([...out].filter(([, w]) => w.server).map(([n, w]) => [n, w.server])) };
+    // their tabs: by `order` (lower first, 100 if none), then as found (built in first, by folder name)
+    const found = [...out.values()];
+    found.sort((a, b) => a.order - b.order || found.indexOf(a) - found.indexOf(b));
+    return { decls, workspaces: found.map(({ dir, server, order, ...w }) => w), errors, dirs: new Map([...out].map(([n, w]) => [n, w.dir])), servers: new Map([...out].filter(([, w]) => w.server).map(([n, w]) => [n, w.server])) };
   }
   /**
    * A workspace's routes (its server.mjs: export default function routes(atf) -> {'GET tree':
@@ -878,6 +911,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       return { root: r, dir: path.dirname(r) };
     },
     plans: (root) => listPlanIds(known(root)).map((id) => plan(known(root), id)),
+    // a plan's people (docs/team-plans.md), as the cockpit has them: {me, names, persons, shared (its sync), …}
+    team: (root, id) => teamOf(known(root), id, plan(known(root), id)),
     log: (m) => log(m),
     // a reverse proxy to a server on this machine, for `app` (./proxy.mjs)
     proxy: (o) => proxyTo(o),
@@ -1452,6 +1487,139 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         if (q.file) sets = onlyFile(sets, path.dirname(root), q.file);
         return json(res, 200, { text: sets.length ? await patchText(sets) : '' });
       }
+      case 'GET /api/disk': {
+        // the plan's task directories on this devpod: size, whether each can go (src/disk.mjs);
+        // its own clones (found ones taken in first: src/planrepos.mjs), what handing over frees
+        const root = known(q.root, q.plan);
+        takeInFoundQuietly(root, q.plan, humanActor());
+        const st = plan(root, q.plan);
+        return json(res, 200, { dirs: planDisk(root, st).map(({ dir, ...x }) => x), clones: ownClonesOf(root, st) });
+      }
+      case 'POST /api/repos/add': {
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        try {
+          const r = addPlanRepo(root, b.plan, humanActor(), b.repo, { why: b.why || null, name: b.name || null });
+          poll().catch(() => {});
+          return json(res, 200, { ok: true, ...r });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'GET /api/backup':
+        return json(res, 200, { ok: true, ...(await backupStatus({ person: currentPerson(process.cwd())?.email ?? null })) });
+      case 'POST /api/backup': {
+        // the passphrase comes through the page (yours, over its tunnel) to here: never kept, never logged
+        const b = await readBody(req);
+        try {
+          if (b.action === 'plan') {
+            const root = known(b.root, b.plan);
+            setLeftOut(root, b.plan, !!b.off);
+            poll().catch(() => {});
+            return json(res, 200, { ok: true, plan: b.plan, leftOut: !!b.off });
+          }
+          if (b.action === 'off') {
+            setBackupSettings({ enabled: false });
+            poll().catch(() => {});
+            return json(res, 200, { ok: true, enabled: false });
+          }
+          const to = backupSettings().to || 'postgres';
+          const target = await backupTarget(to, { person: keyPerson(to) ?? currentPerson(process.cwd())?.email ?? null });
+          try {
+            if (b.action === 'on') {
+              const r = await turnOn(target, answersOf(b.passphrase, b.again));
+              poll().catch(() => {});
+              return json(res, 200, { ok: true, ...r });
+            }
+            if (b.action === 'passphrase') return json(res, 200, { ok: true, ...(await newPassphrase(target, answersOf(b.current, b.next, b.again))) });
+          } finally {
+            await target.close();
+          }
+          return json(res, 400, { ok: false, message: `no such action: ${b.action}` });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'GET /api/leave': {
+        const root = known(q.root, q.plan);
+        try {
+          const r = await leaveReport(root, q.plan, { email: currentPerson(root)?.email ?? null });
+          return json(res, 200, { ok: true, ...r, dirs: r.dirs.map(({ dir, ...x }) => x) });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'POST /api/leave': {
+        // the person's own act (atf-web is theirs): what is theirs as they said, then left
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        try {
+          const r = await leavePlan(root, b.plan, { actor: humanActor(), email: currentPerson(root)?.email ?? null, settle: b.settle ?? {} });
+          poll().catch(() => {});
+          return json(res, 200, { ok: true, ...r });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message, ...(e.report ? { report: { ...e.report, dirs: e.report.dirs.map(({ dir, ...x }) => x) } } : {}) });
+        }
+      }
+      case 'GET /api/handover':
+      case 'POST /api/handover': {
+        // one of the plan's own clones (ownClonesOf: only those) given to the shared clone
+        const b = req.method === 'POST' ? await readBody(req) : q;
+        const root = known(b.root, b.plan);
+        const projDir = path.dirname(root);
+        const c = ownClonesOf(root, plan(root, b.plan)).find((x) => x.at === b.at);
+        if (!c) return json(res, 404, { ok: false, message: `${b.at}: not a clone of the plan's own here` });
+        try {
+          const r = req.method === 'POST' ? handOver(path.join(projDir, c.at), { projDir }) : handOverReport(path.join(projDir, c.at), { projDir });
+          if (req.method === 'POST') poll().catch(() => {});
+          return json(res, 200, { ok: true, ...r, size: r.size ?? c.size });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message, ...(e.report ?? {}) });
+        }
+      }
+      case 'POST /api/disk/remove': {
+        // finished tasks' directories removed, only what can be rebuilt; {tasks: [...]} or {canGo: true}
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        const cwds = processCwds();
+        const all = planDisk(root, plan(root, b.plan), { cwds }).filter((x) => x.here);
+        const targets = all.filter((x) => (b.canGo ? x.canGo : (b.tasks ?? []).includes(x.task)));
+        const done = targets.map((x) => {
+          if (!x.canGo && !x.holds.length) return { task: x.task, removed: false, error: `${x.task} is open (${x.status}): its directory goes when it is finished, or with the plan put away` };
+          try {
+            const r = removeTaskDir(x.dir, { projDir: path.dirname(root), cwds });
+            return { task: x.task, removed: true, freed: r.freed, keptAt: r.keptAt };
+          } catch (e) {
+            return { task: x.task, removed: false, error: e.message };
+          }
+        });
+        poll().catch(() => {});
+        return json(res, done.every((x) => x.removed) ? 200 : 409, { dirs: done, freed: done.reduce((n, x) => n + (x.freed ?? 0), 0) });
+      }
+      case 'GET /api/away': {
+        // what putting the plan away would do (src/away.mjs): a shared plan synced first
+        const root = known(q.root, q.plan);
+        const r = await putAwayReport(root, q.plan);
+        return json(res, 200, { ...r, dirs: r.dirs.map(({ dir, ...x }) => x) });
+      }
+      case 'POST /api/away': {
+        const b = await readBody(req);
+        const root = known(b.root, b.plan);
+        try {
+          const r = await putAway(root, b.plan, { person: currentPerson(root)?.email ?? null });
+          poll().catch(() => {});
+          return json(res, 200, { ok: true, freed: r.freed, removed: r.removed, shared: r.shared });
+        } catch (e) {
+          return json(res, 409, { ok: false, error: e.message, blockers: e.report?.blockers ?? [e.message] });
+        }
+      }
+      case 'POST /api/continue': {
+        const b = await readBody(req);
+        const r0 = known(b.root); // the project (a shared plan put away has no log here to check by)
+        const r = await continuePlan(r0, b.plan, { person: currentPerson(r0) });
+        poll().catch(() => {});
+        return json(res, 200, { ok: true, ...r });
+      }
       case 'GET /api/file': {
         const root = known(q.root);
         return json(res, 200, readProjectFile(root, q.path));
@@ -1493,6 +1661,11 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         if (!ACTIONS.includes(b.action)) return json(res, 400, { error: `unknown action ${b.action}` });
         const root = known(b.root, b.plan);
         const r = humanAction(root, b.plan, b.action, { task: b.task, message: b.message, status: b.status, id: b.id, session: b.session === true, for: b.for ?? null });
+        // closed: its task directories here offered (the plan's page: Remove them)
+        if (r.ok && b.action === 'close-plan') {
+          const left = leftOnDisk(root, plan(root, b.plan));
+          if (left) Object.assign(r, { disk: left, message: `${r.message}. ${left.count} task director${left.count > 1 ? 'ies' : 'y'} still on this devpod: its page offers to remove ${left.canGo === left.count ? 'them' : `${left.canGo} of them`}` });
+        }
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 409, r);
       }

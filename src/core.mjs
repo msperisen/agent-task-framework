@@ -19,6 +19,16 @@ export const isPersonId = (x) => x === HUMAN || (typeof x === 'string' && x.incl
  */
 const relayOf = (d) => (d?.relayed?.from ? { relayed: { from: d.relayed.from, quote: d.relayed.quote ?? '', via: d.relayed.via ?? 'chat' } } : {});
 /** The person an event was written for (docs/team-plans.md: the trace), on folded entries. */
+/** A repository URL as a key (as sameRepo in src/workspace.mjs: git@host:a/b.git and https://host/a/b are one). */
+export const repoKey = (url) =>
+  String(url ?? '')
+    .trim()
+    .replace(/\.git\/?$/, '')
+    .replace(/^[a-z+]+:\/\//i, '')
+    .replace(/^[^@/]+@/, '')
+    .replace(':', '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
 const personOf = (ev) => (ev.actor?.person ? { person: ev.actor.person } : {});
 
 /**
@@ -180,6 +190,8 @@ function emptyPlan() {
     tasks: {},
     order: [],
     actors: {},
+    left: {}, // people who left the shared plan (src/leave.mjs): {email: {ts, seq}}; joining again removes them
+    repos: {}, // the repositories the plan uses, by URL (plan.repo; src/repos.mjs): {key: {url, name, why, by, person, ts}}
     names: {}, // the name each person chose, the latest they wrote (actor.name; src/person.mjs)
     reviews: [], // submitted batch reviews: [{seq, ts, actor, summary, items}]
     docs: [], // the plan's documents (design.md, plan.md, …): paths relative to the project
@@ -283,13 +295,31 @@ function foldInto(plan, events) {
           (plan.docvers[d.path] ??= []).push({ seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), sha: ev.type === 'plan.doc_saved' ? d.sha : null, size: d.size ?? null, base: d.base ?? null, deleted: ev.type === 'plan.doc_deleted' });
           break;
         }
+        case 'plan.repo': {
+          // a repository the plan uses (read or changed), by URL: each devpod links its own
+          // checkout of it into the plan's folder (src/repos.mjs); removed: no longer
+          if (!d.url) break;
+          const key = repoKey(d.url);
+          if (d.removed) delete plan.repos[key];
+          // found: a clone made behind ATF's back, taken in (src/planrepos.mjs), at: where
+          else plan.repos[key] = { url: d.url, name: d.name ?? key.split('/').pop(), why: d.why ?? null, by: ev.actor?.id ?? null, ...personOf(ev), ts: ev.ts, ...(d.found ? { found: true, at: d.at ?? null } : {}) };
+          break;
+        }
+        case 'plan.left': {
+          // a person left the shared plan (src/leave.mjs); back: joined again
+          const who = typeof d.person === 'string' ? d.person.toLowerCase() : null;
+          if (!who) break;
+          if (d.back) delete plan.left[who];
+          else plan.left[who] = { ts: ev.ts, seq: ev.seq };
+          break;
+        }
         case 'plan.shared':
           // a private plan made shared (src/share.mjs): what came before is its beginning
           plan.shared = { ts: ev.ts, seq: ev.seq, actor: ev.actor?.id ?? null, ...personOf(ev), kind: d.kind ?? null };
           break;
         case 'plan.conflict':
           // shown to everyone involved until one of them settles it; ATF picks no winner
-          if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], beside: d.beside ?? null, what: d.what ?? null, ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
+          if (d.id && !plan.conflicts?.[d.id]) (plan.conflicts ??= {})[d.id] = { id: d.id, item: d.item ?? null, events: d.events ?? [], persons: d.persons ?? [], beside: d.beside ?? null, what: d.what ?? null, seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, status: 'open', note: null };
           break;
         case 'plan.conflict_resolved': {
           const c = plan.conflicts?.[d.id];
@@ -411,7 +441,7 @@ function foldInto(plan, events) {
         t.blocked_person = t.blocked_for === 'human' ? (ev.actor?.person ?? null) : null; // whose human: the asker's person
         // the coordinator's view on a question it escalates to the human (§13.4)
         t.recommend = d.status === 'blocked' && d.recommend ? d.recommend : null;
-        t.history.push({ ...entry, type: 'status', from, to: d.status, message: d.message ?? null, ...(d.changes ? { changes: true } : {}) });
+        t.history.push({ ...entry, type: 'status', from, to: d.status, message: d.message ?? null, ...(d.changes ? { changes: true } : {}), ...(d.status === 'blocked' ? { blocked: t.blocked_on.length ? 'tasks' : t.blocked_for } : {}) });
         // "request changes": back to the owner with feedback (status todo, data.changes)
         if (d.changes) {
           t.feedback.push({ round: t.feedback.length + 1, ...entry, message: d.message ?? '' });
@@ -802,6 +832,18 @@ export function allFinished(plan) {
   return plan.status === 'active' && leaves.length > 0 && leaves.every((id) => TERMINAL.has(plan.tasks[id].status)) && !plan.order.some((id) => plan.tasks[id].status === 'review') && !plan.open_team_questions?.length;
 }
 
+/** What a conflict is, in a sentence: Needs you's, and the Plans workspace's Team section. */
+export function conflictSaid(c) {
+  const names = c.persons.map((p) => String(p).split('@')[0]).join(' and ');
+  return c.what === 'created-twice'
+    ? `${c.item} was added by ${names} at the same time (out of sync), with the same id: only the first is shown, the other is in atf validate. Add the missing one again, then Settled`
+    : c.beside
+      ? `${c.item} was saved by ${names} at the same time and could not be merged: one version is in it, the other beside it in ${c.beside}. Keep what is right (delete the other, or merge them), then Settled`
+      : c.persons.length > 1
+        ? `${c.item} was changed by ${names} at the same time (out of sync): check it is as it should be`
+        : `${c.item} was changed on two devpods${c.persons[0] ? ` of ${String(c.persons[0]).split('@')[0]}` : ''} at the same time (out of sync): check it is as it should be`;
+}
+
 export function driverInbox(plan) {
   // `for`: who acts on the item. Frontends show the human's items as "needs you", and the
   // coordinator's too when no coordinator is running (else they would wait unseen).
@@ -828,13 +870,7 @@ export function driverInbox(plan) {
   for (const c of Object.values(plan.conflicts ?? {}))
     if (c.status === 'open')
       for (const person of c.persons)
-        items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: c.what === 'created-twice'
-          ? `${c.item} was added by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync), with the same id: only the first is shown, the other is in atf validate. Add the missing one again, then Settled`
-          : c.beside
-          ? `${c.item} was saved by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time and could not be merged: one version is in it, the other beside it in ${c.beside}. Keep what is right (delete the other, or merge them), then Settled`
-          : c.persons.length > 1
-            ? `${c.item} was changed by ${c.persons.map((p) => String(p).split('@')[0]).join(' and ')} at the same time (out of sync): check it is as it should be`
-            : `${c.item} was changed on two devpods${c.persons[0] ? ` of ${String(c.persons[0]).split('@')[0]}` : ''} at the same time (out of sync): check it is as it should be` });
+        items.push({ kind: 'conflict', for: person, task: plan.tasks[c.item] ? c.item : null, conflict: c.id, ts: c.ts, actor: null, message: conflictSaid(c) });
   for (const r of plan.replies ?? []) items.push({ kind: 'plan-reply', for: 'human', ...(r.person ? { person: r.person } : {}), task: null, ts: r.ts, actor: r.actor, message: r.message });
   return items.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
 }

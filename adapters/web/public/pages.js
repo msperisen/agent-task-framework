@@ -292,6 +292,8 @@ function taskPage(tab, p) {
 // ---------------------------------------------------------------- the plan page
 function planPage(tab, p) {
   const st = p.st;
+  const awayCard = awayView(p);
+  const leaveCard = leaveView(p);
   const c = p.coordinator || {};
   const coordAgent = (p.agents || []).find((a) => a.role === 'coordinator' && !a.focus && !a.exited);
   const facts = h(
@@ -309,6 +311,9 @@ function planPage(tab, p) {
   const out = [h('h1', {}, st.title, ' ', ctx.sharedChip?.(p) ?? ''), facts, proj, h('div', { class: 'progress', style: 'max-width:420px' }, h('i', { style: `width:${Math.round((st.progress || 0) * 100)}%` }))];
   out.push(h('div', { class: 'toolbar' }, ctx.actionsFor({ p, tab }).map(btn)));
   out.push(composer(tab));
+  if (awayCard) out.push(awayCard);
+  if (leaveCard) out.push(leaveCard);
+  if (p.away) out.push(h('div', { class: 'card' }, h('h3', {}, 'Put away on this devpod'), h('p', {}, `As it was ${ago(p.away.at)} ago, read-only: its task directories were removed${p.away.shared ? ', its documents too, and it is not synced meanwhile (what others did shows when you continue)' : p.away.backedUp ? ', its documents too (they are in your backup, fetched again when you continue)' : ''}. Continue to work on it again: its open tasks’ directories are made again, on their branches.`)));
   if (st.status === 'paused') out.push(h('div', { class: 'card' }, h('h3', {}, '⏸ Paused'), h('p', {}, st.status_message && st.status_message !== 'paused by the human' ? st.status_message : 'Set aside: nothing of it shows under Needs you, no notifications, its coordinator starts nothing.'), h('p', { class: 'meta' }, 'Resume it (above) to go on.')));
   for (const it of p.attention?.mine ?? []) {
     if (it.kind === 'coordinator-question') out.push(h('div', { class: 'card ask' }, h('h3', {}, 'Question for you'), prose(it.message), h('p', { class: 'meta' }, `${ctx.whoOf(p, it.actor)} · ${ago(it.ts)} ago`), h('div', { class: 'toolbar' }, btn({ label: 'Answer', primary: true, run: () => compose(tab, it.question ? 'answer-question' : 'plan-note', p, null, 'Your answer, for the coordinator', { button: 'Send answer', id: it.question }) }), it.question ? btn({ label: 'Drop', run: () => compose(tab, 'drop-question', p, null, 'Drop it: why does it no longer need an answer? (for the coordinator)', { button: 'Drop', id: it.question }) }) : '')));
@@ -363,7 +368,7 @@ function planPage(tab, p) {
         })),
       ),
     );
-  out.push(...teamSections(p));
+  out.push(...teamSections(p, tab));
   out.push(
     sec(
       'Tasks',
@@ -381,10 +386,29 @@ function planPage(tab, p) {
   return h('div', { class: 'page' }, out);
 }
 
+/**
+ * A private plan's backup (src/backup.mjs; with backing up on): when, what is only here, or
+ * left out; Leave out / Back up again. Settings › Yours › Backup turns it on.
+ */
+function backupSection(p) {
+  const b = p.backup;
+  if (!b) return null;
+  const when = (t) => (t ? `${ago(t)} ago` : '');
+  const line = b.leftOut
+    ? h('p', { class: 'meta' }, 'Left out: nothing of it is backed up from now on (what was stays).')
+    : p.away
+      ? h('p', { class: 'meta' }, 'Backed up; its documents are in the backup while it is put away (Continue fetches them).')
+      : b.error
+        ? h('p', { class: 'c-yellow' }, `Not backed up since ${String(b.since ?? '').slice(0, 16).replace('T', ' ')}: ${b.error}.${b.pending ? ` ${b.pending} change${b.pending > 1 ? 's' : ''} only on this devpod.` : ''}`)
+        : h('p', { class: 'meta' }, b.at ? `Encrypted, backed up ${when(b.at)}${b.pending ? ` · ${b.pending} to go` : ''}.` : 'Encrypted; not backed up yet (the sync process does it).');
+  return sec('Backup', line, p.away ? '' : h('div', { class: 'toolbar' }, btn({ label: b.leftOut ? 'Back it up again' : 'Leave it out', run: () => ctx.backupPlan(p, !b.leftOut) })));
+}
+
 /** A plan's people side: shared or private (Share), its task directories. */
-function teamSections(p) {
+function teamSections(p, tab = null) {
   const tm = p.team;
-  if (!tm) return [];
+  const bk = backupSection(p);
+  if (!tm) return bk ? [bk] : [];
   const out = [];
   const s = tm.shared;
   if (s)
@@ -397,7 +421,7 @@ function teamSections(p) {
           : s.error
           ? h('p', { class: 'c-yellow' }, `Not synced since ${String(s.since ?? '').slice(0, 16).replace('T', ' ')}: ${s.error}. You work on as before; it is pushed when the server is back.`)
           : h('p', { class: 'meta' }, `synced up to #${s.synced}${s.syncedAt ? ` ${ago(s.syncedAt)} ago` : ''}${s.pending ? ` · ${s.pending} to push` : ''}`),
-        s.running || s.off ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
+        p.away ? h('p', { class: 'dim' }, 'Not synced while put away: Continue syncs it.') : s.running || s.off ? '' : h('p', { class: 'c-yellow' }, 'The sync process does not run: what you write stays here, what others write does not come in (atf sync, or restart atf-web).'),
         Object.keys(tm.names ?? {}).length > 1 ? h('p', { class: 'meta' }, `people: ${Object.keys(tm.names).map((e) => (e === tm.me ? `${tm.names[e]} (you)` : tm.names[e])).join(', ')}`) : '',
       ),
     );
@@ -411,23 +435,71 @@ function teamSections(p) {
         h('div', { class: 'toolbar' }, btn({ label: 'Share it', primary: true, run: () => ctx.sharePlan(p) }), btn({ label: 'Not now', run: () => ctx.shareNot(p) }))),
     );
   else if (p.open) out.push(sec('Private', h('p', { class: 'meta' }, 'Only on this devpod. Share it, and your team can join it and work on it with you (its log and documents go to the team’s server).'), h('div', { class: 'toolbar' }, btn({ label: 'Share with your team…', run: () => ctx.askShare(p) }))));
-  // where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
-  if (tm.repositories?.length) out.push(sec('Repositories', reposRows(p, tm.repositories), tm.repositories.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: you have not cloned it here. An agent of yours that needs it gets it with its task directory.') : ''));
+  if (bk) out.push(bk);
+  // the plan's (atf plan repo add) and where its tasks worked, whether each is on this devpod (docs/team-plans.md, Repositories)
   const ws = tm.workspaces ?? [];
-  if (ws.length)
+  // their disk (src/disk.mjs, /api/disk): measured after the page draws (a second or so), again
+  // after a minute or a removal; a directory goes only when nothing would be lost. With it the
+  // plan's own clones (found ones taken in first: src/planrepos.mjs)
+  const disk = tab?.rt ? diskOf(tab, p, ws) : null;
+  const clones = disk?.clones ?? [];
+  if (tm.repositories?.length || clones.length || (p.open && tab?.rt))
+    out.push(
+      sec(
+        'Repositories',
+        tm.repositories?.length ? reposRows(p, tm.repositories) : h('p', { class: 'meta' }, 'The plan lists no repositories yet. Add the ones its tasks change or read: each devpod links a checkout of each into the plan’s folder, and task directories are made from one shared clone.'),
+        tm.repositories?.some((r) => r.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod yet: atf plan repo sync clones and links the plan’s repositories; an agent of yours that needs one gets it with its task directory.') : '',
+        clones.length ? ownClonesView(p, tab, clones) : '',
+        p.open && tab?.rt ? addRepoView(p, tab) : '',
+      ),
+    );
+  const dk = (task) => disk?.dirs?.find((x) => x.task === task);
+  const goes = (disk?.dirs ?? []).filter((x) => x.here && x.canGo);
+  // closed (src/disk.mjs planDisk): every directory can go, open tasks' too; offered first
+  const closed = ['completed', 'failed', 'cancelled'].includes(p.st?.status);
+  const here = (disk?.dirs ?? []).filter((x) => x.here);
+  // closed: only what is still here (a directory gone stays gone)
+  const rows = closed ? ws.filter((w) => w.here !== false && (!disk || here.some((x) => x.task === w.task))) : ws;
+  const remove = (body, what) =>
+    api('disk/remove', { root: p.root, plan: p.id, ...body })
+      .then((r) => toast(`${what} removed, ${size(r.freed)} freed${closed ? '' : ': back when someone starts on its task'}`))
+      .catch((e) => toast(e.message))
+      .finally(() => ((tab.rt.disk = null), ctx.refreshTab(tab)));
+  if (rows.length)
     out.push(
       sec(
         'Task directories',
-        h('div', { class: 'rows' }, ws.map((w) =>
-          h('div', { class: 'r click', onclick: () => ctx.openTask(p, w.task) },
+        closed && here.length
+          ? h('div', { class: 'card' },
+              h('p', {}, (() => {
+                const n = here.length;
+                const stay = n - goes.length;
+                const one = n === 1;
+                return `The plan is closed: nobody works in ${one ? 'its task directory' : `its ${n} task directories`} any more (what was committed is on the branches), and ${one ? 'it is' : 'they are'} still on this devpod (${size(here.reduce((k, x) => k + x.size, 0))}).${stay ? ` ${stay === n ? (one ? 'It stays' : 'They stay') : `${stay} stay${stay > 1 ? '' : 's'}`} for now: hover ${stay > 1 ? 'a' : 'its'} size for why.` : ''}`;
+              })()),
+              goes.length ? h('div', { class: 'toolbar' }, btn({ label: `Remove ${goes.length === here.length ? (goes.length > 1 ? 'them' : 'it') : goes.length} (${size(goes.reduce((n, x) => n + x.size, 0))} freed)`, primary: true, run: () => remove({ canGo: true }, goes.length > 1 ? `${goes.length} task directories` : goes[0].name) })) : '')
+          : '',
+        h('div', { class: 'rows' }, rows.map((w) => {
+          const d = dk(w.task);
+          return h('div', { class: 'r click wsdir', onclick: () => ctx.openTask(p, w.task) },
             h('span', { class: `s-${w.status}` }, STATUS_ICON[w.status] ?? ''),
-            h('span', { class: 'm' }, h('b', {}, w.task), ' ', h('span', { class: 'mono' }, w.name), h('span', { class: 'dim' }, `  ⎇ ${w.branch} · ${w.repos.map((r) => r.name).join(', ') || 'no repositories'}`)),
-            h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
-            w.here === false ? '' : folderOpen(p.root, w.name, { key: p.key, task: w.task, repos: w.repos.map((r) => r.name) }),
-          ),
-        )),
-        ...(tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
-        ws.some((w) => w.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: `atf workspace <task>` makes it here from the pushed branch.') : '',
+            h('span', { class: 'm' },
+              h('b', {}, w.task), ' ', dirLink(p, w), h('span', { class: 'dim mono' }, `  ⎇ ${w.branch}`),
+              // its checkouts, one per repository it changes (worktrees on its branch), each on a line
+              h('span', { class: 'wsrepos' }, ...(w.repos.length
+                ? w.repos.map((r) => h('span', { class: 'wsrepo', title: `${w.task}'s checkout of ${r.name} (${r.url ?? ''}) on ${w.branch}` }, w.here === false ? r.name : folderLink(p, `${w.name}/${r.name}`, r.name, `${w.task}'s checkout of ${r.name}`)))
+                : [h('span', { class: 'wsrepo dim' }, 'no repositories')]))),
+            h('span', { class: 'diskcell' },
+              h('span', { class: w.here === false ? 'c-yellow' : 'dim' }, `${w.person ? ctx.whoOf(p, w.person) : ''}${w.here === false ? ' · not on this devpod' : ''}`),
+              h('span', { class: 'dsize' }, d?.here ? h('span', { class: !(d.finished || closed) || d.canGo ? 'dim' : 'c-yellow', title: d.canGo ? `can go: ${diskWhy(d)}${d.kept.length ? ` · kept aside in .atf/kept: ${d.kept.map((k) => k.path).join(', ')}` : ''}` : d.finished || closed ? `${d.finished ? 'finished' : 'the plan is closed'}, but it stays: ${d.holds.join('; ')}` : `open (${w.status}): its agent works here; it can go when the task is finished (or the plan is put away)${d.holds.length ? ` · now: ${d.holds.join('; ')}` : ''}` }, `${size(d.size)}${(d.finished || closed) && !d.canGo ? ' · stays' : ''}`) : ''),
+              // the button's place kept when there is none: the sizes stay in one column
+              h('span', { class: 'dbtn', onclick: (e) => e.stopPropagation() }, d?.here && d.canGo ? btn({ label: 'Remove', tip: `remove ${w.name} (${size(d.size)}): ${diskWhy(d)}; back with atf workspace ${w.task}`, run: () => remove({ tasks: [w.task] }, w.name) }) : ''),
+            ),
+          );
+        })),
+        goes.length > 1 && !closed ? h('p', {}, btn({ label: `Remove all that can go (${goes.length}, ${size(goes.reduce((n, x) => n + x.size, 0))})`, run: () => remove({ canGo: true }, `${goes.length} task directories`) })) : '',
+        ...(closed ? [] : tm.sameRepo ?? []).map((x) => h('p', { class: 'c-yellow' }, `${x.repo}: changed by ${x.tasks.map((t) => `${t.task}${t.person ? ` (${ctx.whoOf(p, t.person)})` : ''}`).join(' and ')} at the same time`)),
+        rows.some((w) => w.here === false) ? h('p', { class: 'meta' }, 'Not on this devpod: `atf workspace <task>` makes it here from the pushed branch.') : '',
       ),
     );
   return out;
@@ -449,6 +521,218 @@ function folderOpen(root, dir, opts = {}) {
     h('button', { class: 'btn', title: `open ${dir || 'the project folder'} in the ${main.title} workspace (the details close)`, onclick: run(main) }, `${main.icon || '▣'} Open in ${main.title}`),
     list.length > 1 ? h('button', { class: 'btn', title: 'open it in another workspace', onclick: (e) => (e.stopPropagation(), menu(e, list.slice(1).map((o) => ({ label: `${o.icon || '▣'} Open in ${o.title}`, run: () => run(o)() })))) }, '▾') : '');
 }
+/** A task directory's name: a click shows it in Files (a workspace that opens folders), when it is on this devpod. */
+function dirLink(p, w) {
+  return folderLink(p, w.here !== false ? w.name : null, h('span', { class: 'mono' }, w.name), w.name, { key: p.key, task: w.task, repos: w.repos.map((r) => r.name) });
+}
+/**
+ * A name, and after it the icon of the workspace that opens folders (Files): a click shows
+ * `dir` (relative to the project folder) there. The name alone when it is not here (dir null)
+ * or nothing opens folders.
+ */
+function folderLink(p, dir, label, what = dir, opts = { key: p.key }) {
+  // the workspace picked last ("Open in … ▾", folderOpen), else the first
+  const all = dir ? ctx.folderOpeners?.() || [] : [];
+  const o = all.find((x) => x.name === localStorage.getItem(OPENER)) ?? all[0];
+  const name = typeof label === 'string' ? h('span', {}, label) : label;
+  if (!o) return name;
+  return h('span', { class: 'withdir' }, name,
+    h('button', { class: 'diropen', title: `show ${what ? `${what} ` : ''}in ${o.title} (${dir})`, 'aria-label': `show ${dir} in ${o.title}`, onclick: (e) => (e.stopPropagation(), o.run(p.root, dir, opts)) }, folderIcon()));
+}
+/** A small folder (an outline, the text's colour). */
+function folderIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 16 16', width: '13', height: '13', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', 'M1.75 4.25v8a1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3.25H2.75a1 1 0 0 0-1 1z');
+  svg.append(path);
+  return svg;
+}
+/**
+ * Putting the plan away (src/away.mjs, ctx.awayOf): what would go and what stays, what stands
+ * in the way, and the button that does it. Null when not asked for.
+ */
+/**
+ * Leaving a shared plan (ctx.leaveOf: /api/leave, src/leave.mjs): what is yours, each with who
+ * takes it (someone on the plan, or nobody), what goes from this devpod; then Leave.
+ */
+function leaveView(p) {
+  const r = ctx.leaveOf?.(p);
+  if (!r) return null;
+  const cancel = h('button', { class: 'btn', onclick: () => ctx.cancelLeave(p) }, 'Cancel');
+  if (r.loading) return h('div', { class: 'card' }, h('h3', {}, 'Leave the plan?'), h('p', { class: 'meta' }, 'syncing it first, then looking at what is yours…'), cancel);
+  if (r.error) return h('div', { class: 'card fail' }, h('h3', {}, 'It cannot be left'), h('p', {}, r.error), cancel);
+  const tm = p.team ?? {};
+  const others = Object.entries(tm.names ?? {}).filter(([e]) => e !== tm.me && !(tm.left ?? []).includes(e));
+  const pick = (kind, id, none) =>
+    h('select', { onchange: (e) => ctx.settleLeave(p, kind, id, e.target.value), title: 'who takes it' },
+      h('option', { value: '', selected: !r.settle[kind][id] ? true : null }, none),
+      ...others.map(([e, n]) => h('option', { value: e, selected: r.settle[kind][id] === e ? true : null }, n)));
+  const blocked = (r.blockers ?? []).length > 0;
+  const n = r.theirs.tasks.length + r.theirs.questions.length;
+  return h('div', { class: `card${blocked ? ' fail' : ''}` },
+    h('h3', {}, blocked ? 'It cannot be left yet' : `Leave “${r.title ?? p.id}”?`),
+    h('p', {}, `After leaving you are no longer on the plan: others see you left, and it goes from this devpod (${r.dirs.length ? `its task directories ${r.dirs.map((x) => x.task).join(', ')}, ` : ''}its folder; its scratch folder is kept aside). Your trace stays in its log; atf plan join brings you back.`),
+    n ? h('p', {}, 'Yours, and who takes each:') : h('p', { class: 'meta' }, 'Nothing of yours is open in it.'),
+    n
+      ? h('div', { class: 'rows' },
+          ...r.theirs.tasks.map((t) => h('div', { class: 'r' }, h('span', { class: `s-${t.status}` }, STATUS_ICON[t.status] ?? ''), h('span', { class: 'm' }, h('b', {}, t.id), ' ', t.title), pick('tasks', t.id, 'nobody'))),
+          ...r.theirs.questions.map((x) => h('div', { class: 'r' }, h('span', {}, '?'), h('span', { class: 'm' }, h('b', {}, x.id), ' ', String(x.message).split('\n')[0]), pick('questions', x.id, 'anyone'))))
+      : '',
+    blocked ? h('p', {}, ...r.blockers.map((b) => h('span', { class: 'c-yellow' }, b, h('br')))) : '',
+    h('div', { class: 'toolbar' },
+      blocked ? h('button', { class: 'btn', onclick: () => ctx.askLeave(p) }, 'Check again') : h('button', { class: `btn danger${r.working ? ' working' : ''}`, disabled: r.working ? true : null, onclick: () => ctx.doLeave(p) }, r.working ? 'Leaving…' : 'Leave the plan'),
+      cancel));
+}
+function awayView(p) {
+  const r = ctx.awayOf?.(p);
+  if (!r) return null;
+  const cancel = h('button', { class: 'btn', onclick: () => ctx.cancelAway(p) }, 'Cancel');
+  if (r.loading) return h('div', { class: 'card' }, h('h3', {}, 'Put away?'), h('p', { class: 'meta' }, p.st?.shared ? 'syncing it first, then measuring…' : 'backing it up first if it is backed up, then measuring…'), cancel);
+  const blocked = (r.blockers ?? []).length > 0;
+  const rows = [
+    ...(r.dirs ?? []).map((x) => h('div', { class: 'r' }, h('span', { class: `s-${x.status}` }, STATUS_ICON[x.status] ?? ''), h('span', { class: 'm' }, h('b', {}, x.task), ' ', h('span', { class: 'mono' }, x.name), x.kept?.length ? h('span', { class: 'dim' }, ` · kept aside in .atf/kept: ${x.kept.map((k) => k.path).join(', ')}`) : ''), h('span', { class: 'dim' }, size(x.size)))),
+    r.shared || r.backedUp ? h('div', { class: 'r' }, h('span', {}, r.shared ? '⇄' : '▣'), h('span', { class: 'm' }, 'its documents ', h('span', { class: 'dim' }, r.shared ? '(in the database, fetched again on Continue)' : '(in your backup, fetched again on Continue)')), h('span', { class: 'dim' }, size(r.copy ?? 0))) : '',
+  ];
+  return h('div', { class: `card${blocked ? ' fail' : ''}` },
+    h('h3', {}, blocked ? 'It cannot be put away yet' : `Put away “${r.title ?? p.id}”?`),
+    h('p', {}, r.shared
+      ? 'Frees its disk on this devpod: its task directories (open tasks’ too: their work is on their branches) and its documents. You can still look at it, read-only, as it is now; it is not synced until you continue (questions for you wait). Others on the plan see nothing.'
+      : r.backedUp
+        ? 'Frees its disk on this devpod: its task directories (open tasks’ too: their work is on their branches) and its documents (they are in your backup). You can still look at it, read-only, as it is now, until you continue it.'
+        : 'Frees its task directories on this devpod (open tasks’ too: their work is on their branches). You can still look at it, read-only, until you continue it.'),
+    rows.some(Boolean) ? h('div', { class: 'rows' }, rows) : h('p', { class: 'meta' }, 'no task directories here'),
+    r.scratch ? h('p', { class: 'meta' }, `Its scratch folder stays (${size(r.scratch)}): only this devpod has it.`) : '',
+    ...(r.blockers ?? []).map((b) => h('p', { class: 'c-red' }, b)),
+    h('div', { class: 'toolbar' },
+      blocked ? '' : btn({ label: `Put away (${size(r.freed ?? 0)} freed)`, primary: true, run: () => ctx.doAway(p) }),
+      blocked ? btn({ label: 'Check again', run: () => ctx.askAway?.(p) }) : '',
+      cancel),
+  );
+}
+/** Bytes as people say them. */
+const size = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);
+/** Why a task directory can go: its repositories' work merged, pushed, or committed (kept on its branch). */
+const diskWhy = (d) => [...new Set(d.repos.map((r) => ({ merged: 'merged', pushed: 'pushed', local: 'committed, not pushed: kept on its branch' })[r.state]))].join(', ') || 'no repositories';
+/** The plan's task directories' disk, loaded into the tab (again after a minute); null until it comes. */
+function diskOf(tab, p, ws) {
+  const rt = tab.rt;
+  const fresh = rt.disk && rt.diskFor === p.id && Date.now() - rt.diskAt < 60_000;
+  if (!fresh && !rt.diskLoading && (ws.some((w) => w.here) || p.open)) {
+    rt.diskLoading = true;
+    api(`disk?${q({ root: p.root, plan: p.id })}`)
+      .then((r) => Object.assign(rt, { disk: r, diskFor: p.id, diskAt: Date.now() }))
+      .catch(() => Object.assign(rt, { disk: { dirs: [] }, diskFor: p.id, diskAt: Date.now() }))
+      .finally(() => ((rt.diskLoading = false), ctx.refreshTab(tab)));
+  }
+  return rt.diskFor === p.id ? rt.disk : null;
+}
+/**
+ * The plan's own clones in its folder (/api/disk clones): their size and Hand over… (what it
+ * would do first, then done: src/repos.mjs handOver). Task directories use the shared clone,
+ * so one of its own only takes space; handing it over leaves a link in its place.
+ */
+function ownClonesView(p, tab, clones) {
+  const one = clones.length === 1;
+  return h('div', {},
+    h('p', { class: 'meta' }, `${one ? 'A clone' : `${clones.length} clones`} of the plan’s own in its folder (${size(clones.reduce((n, c) => n + c.size, 0))}). Task directories are made from the shared clone, so ${one ? 'it only takes' : 'they only take'} space; handing one over copies its branches, stashes and tags into the shared clone and leaves a link in its place.`),
+    h('div', { class: 'rows' }, clones.map((c) =>
+      h('div', { class: 'r' },
+        h('span', { class: 'dim' }, '⎇'),
+        h('span', { class: 'm' }, folderLink(p, c.at, h('b', { class: 'mono' }, `${c.at}/`), c.url ?? c.at), c.found ? h('span', { class: 'dim' }, ' · found: cloned behind ATF’s back') : '', !c.url ? h('span', { class: 'c-yellow' }, ' · no remote "origin": it cannot be handed over') : ''),
+        h('span', { class: 'diskcell' },
+          h('span', { class: 'dsize dim' }, size(c.size)),
+          h('span', { class: 'dbtn' }, c.url ? btn({ label: 'Hand over…', tip: 'what it would do first: its branches, stashes and tags into the shared clone, a link in its place', run: () => askHandOver(p, tab, c.at) }) : ''))))),
+    handOverView(p, tab),
+  );
+}
+/** An answer of api() that says {ok: false, message} (api resolves those): thrown, as a failure. */
+const must = (r) => {
+  if (r?.ok === false) throw new Error(r.message || r.error || 'failed');
+  return r;
+};
+/** What handing the clone at `at` over would do (GET /api/handover), shown by handOverView. */
+function askHandOver(p, tab, at) {
+  const rt = tab.rt;
+  rt.ho = { at, loading: true };
+  ctx.refreshTab(tab);
+  api(`handover?${q({ root: p.root, plan: p.id, at })}`)
+    .then(must)
+    .then((r) => rt.ho?.at === at && (rt.ho = { at, report: r }))
+    .catch((e) => rt.ho?.at === at && (rt.ho = { at, error: e.message }))
+    .finally(() => ctx.refreshTab(tab));
+}
+function handOverView(p, tab) {
+  const rt = tab.rt;
+  const ho = rt.ho;
+  if (!ho) return '';
+  const cancel = btn({ label: 'Cancel', run: () => ((rt.ho = null), ctx.refreshTab(tab)) });
+  if (ho.loading) return h('div', { class: 'card' }, h('h3', {}, `Hand ${ho.at}/ over?`), h('p', { class: 'meta' }, 'looking at its branches, stashes and ignored files…'), cancel);
+  if (ho.error) return h('div', { class: 'card fail' }, h('h3', {}, `${ho.at}/ cannot be handed over`), h('p', {}, ho.error), cancel);
+  const r = ho.report;
+  const blocked = (r.blockers ?? []).length > 0;
+  const hows = {};
+  for (const b of r.branches ?? []) hows[b.how] = (hows[b.how] ?? 0) + 1;
+  const kept = (r.ignored ?? []).filter((x) => !x.built);
+  const lines = [
+    `${(r.branches ?? []).length} branch${(r.branches ?? []).length === 1 ? '' : 'es'}${Object.keys(hows).length ? ` (${Object.entries(hows).map(([k, n]) => `${n} ${{ new: 'only here', same: 'the same there', ahead: 'ahead of the shared clone', behind: 'behind it', diverged: 'diverged' }[k] ?? k}`).join(', ')})` : ''} into the shared clone`,
+    r.stashes ? `${r.stashes} stash${r.stashes > 1 ? 'es' : ''}, kept as refs (refs/atf/stash/…)` : '',
+    r.tags ? `${r.tags} tag${r.tags > 1 ? 's' : ''}` : '',
+    kept.length ? `kept aside in .atf/kept: ${kept.map((x) => x.path).join(', ')}` : '',
+    `${ho.at}/ becomes a link to the shared clone’s checkout to read`,
+  ].filter(Boolean);
+  const go = () => {
+    rt.ho = { ...ho, working: true };
+    ctx.refreshTab(tab);
+    api('handover', { root: p.root, plan: p.id, at: ho.at })
+      .then(must)
+      .then((x) => ((rt.ho = null), toast(`${ho.at}/ handed over: ${size(x.freed ?? r.size)} freed; it is a link to the shared clone now`)))
+      .catch((e) => ((rt.ho = { at: ho.at, error: e.message }), toast(e.message)))
+      .finally(() => ((rt.disk = null), ctx.refreshTab(tab)));
+  };
+  return h('div', { class: `card${blocked ? ' fail' : ''}` },
+    h('h3', {}, blocked ? `${ho.at}/ cannot be handed over yet` : `Hand ${ho.at}/ over to the shared clone?`),
+    h('ul', {}, ...lines.map((l) => h('li', {}, l))),
+    blocked ? h('p', {}, ...r.blockers.map((b) => h('span', { class: 'c-yellow' }, b, h('br')))) : '',
+    h('div', { class: 'toolbar' },
+      blocked ? btn({ label: 'Check again', run: () => askHandOver(p, tab, ho.at) }) : btn({ label: ho.working ? 'Handing over…' : `Hand over (${size(r.size)} freed)`, primary: true, run: ho.working ? () => {} : go }),
+      cancel));
+}
+/** Add a repository the plan uses (/api/repos/add, src/planrepos.mjs): its URL or a clone of it, why on the next line. */
+function addRepoView(p, tab) {
+  const rt = tab.rt;
+  if (!rt.addRepo) return h('div', { class: 'toolbar' }, btn({ label: 'Add a repository…', tip: 'one the plan’s tasks change or read: by its URL, or a clone of it here', run: () => ((rt.addRepo = { text: '' }), ctx.refreshTab(tab), setTimeout(() => document.querySelector('textarea.addrepo')?.focus(), 0)) }));
+  const send = () => {
+    if (!rt.addRepo || rt.addRepo.working) return;
+    document.activeElement?.blur?.(); // the field let go first: the page waits with redrawing while a field there is typed in
+    const [first, ...rest] = (rt.addRepo.text ?? '').split('\n');
+    if (!first.trim()) return toast('its URL, or a clone of it (a folder in the project)', true);
+    rt.addRepo.working = true;
+    ctx.refreshTab(tab);
+    api('repos/add', { root: p.root, plan: p.id, repo: first.trim(), why: rest.join(' ').trim() || null })
+      .then(must)
+      .then((r) => ((rt.addRepo = null), toast(`${r.registered ? 'the plan’s now' : 'already the plan’s'}: ${r.repo.name} (${r.link?.how === 'linked' ? 'its checkout linked into the plan’s folder' : r.link?.how === 'clone' ? 'a clone of it is there already' : r.link?.how ?? ''})`)))
+      .catch((e) => (rt.addRepo && (rt.addRepo.working = false), toast(e.message, true)))
+      .finally(() => ((rt.disk = null), ctx.refreshTab(tab)));
+  };
+  const ta = h('textarea', {
+    class: 'addrepo',
+    rows: 2,
+    placeholder: 'its URL (git@…, https://…) or a clone of it here (a folder in the project)\nwhy the plan uses it (optional)',
+    oninput: (e) => (rt.addRepo.text = e.target.value),
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) (e.preventDefault(), send());
+      if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), e.target.blur(), (rt.addRepo = null), ctx.refreshTab(tab));
+    },
+  });
+  ta.value = rt.addRepo.text ?? '';
+  return h('div', { class: 'icompose' }, ta,
+    h('div', { class: 'row' },
+      h('button', { class: `btn primary${rt.addRepo.working ? ' working' : ''}`, disabled: rt.addRepo.working ? true : null, onclick: send }, rt.addRepo.working ? 'Adding…' : 'Add'),
+      h('button', { class: 'btn', onclick: () => ((rt.addRepo = null), ctx.refreshTab(tab)) }, 'Cancel'),
+      h('span', { class: 'hint' }, 'cloned here if this devpod has none · ⌘/ctrl+⏎ adds · esc cancels')));
+}
 /** Repositories (src/workspace.mjs, repositoriesOf) as rows: name, where it is, its tasks (each opens), here or not. */
 function reposRows(p, repos, { tasks = true } = {}) {
   return h('div', { class: 'rows' }, repos.map((r) => {
@@ -456,11 +740,15 @@ function reposRows(p, repos, { tasks = true } = {}) {
     return h('div', { class: 'r repo' },
       h('span', { class: 'dim' }, '⎇'),
       h('span', { class: 'm' },
-        h('b', { title: r.url ?? r.path ?? '' }, r.name),
-        tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its task directory has it, no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (directory)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ` ⎇ ${x.branch}`) : ''))) : '',
+        folderLink(p, r.at, h('b', {}, r.name), `${r.url ?? r.path ?? ''}`),
+        // one the plan lists that no task changes: read (atf plan repo add); why it was added
+        tasks && !r.tasks.length ? h('span', { class: 'dim' }, '  read') : '',
+        r.found ? h('span', { class: 'c-yellow', title: `cloned into ${r.foundAt ?? 'the plan’s folder'}/ behind ATF’s back (a person, an agent running git clone); taken in by its remote URL` }, '  found') : '',
+        r.why && !r.found ? h('span', { class: 'dim' }, ` · ${r.why}`) : '',
+        // its tasks, one per line under its name
+        tasks ? h('span', { class: 'rtasks' }, ...r.tasks.map((x) => h('a', { class: 'rtask', title: `${x.title}${x.how === 'changed' ? '' : ' · its checkout of it, in its task directory; no changes ended there yet'}`, onclick: (e) => (e.stopPropagation(), ctx.openTask(p, x.task)) }, x.task, x.how === 'changed' ? '' : h('span', { class: 'dim' }, ' (checkout)'), x.person && p.st.shared ? h('span', { class: 'dim' }, ` ${ctx.whoOf(p, x.person)}`) : '', x.branch ? h('span', { class: 'dim mono' }, ' ', folderLink(p, x.dir, `⎇ ${x.branch}`, `${x.task}'s worktree of ${r.name}`)) : ''))) : '',
         !tasks && branches.length ? h('span', { class: 'dim mono' }, `  ⎇ ${branches.join(', ')}`) : ''),
       h('span', { class: r.here === false ? 'c-yellow' : 'dim' }, r.here === false ? 'not on this devpod' : r.here ? 'here' : ''),
-      r.here && r.path ? folderOpen(p.root, r.path === '.' ? '' : r.path, { key: p.key }) : '',
     );
   }));
 }
@@ -531,7 +819,62 @@ function filePage(tab, p) {
   else if (f.binary) body.append(h('p', { class: 'meta' }, 'A binary file: not shown.'));
   else if (md && rt.mode === 'rendered') body.append(renderMarkdown(f.text, { onLink: (href) => ctx.openFile(p, joinPath(tab.path, href)) }));
   else body.append(codeBlock(f.text, langOf(f.path), h));
+  // a search's hit (openFile's find): its terms marked; scrolled to it once (a redraw leaves the scroll as it is)
+  if (tab.find?.terms?.length && f?.text != null && !f.binary) {
+    markTerms(body, tab.find.terms);
+    if (rt.foundN !== tab.find.n) {
+      rt.foundN = tab.find.n;
+      requestAnimationFrame(() => goToHit(body, tab.find));
+    }
+  }
   return h('div', {}, head, body);
+}
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Every occurrence of `terms` (any case) in `root`'s text, in a <mark class="find">. */
+function markTerms(root, terms) {
+  const re = new RegExp(terms.map((t) => t.split(' ').map(reEsc).join('\\s+')).join('|'), 'gi');
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  for (let n = walk.nextNode(); n && nodes.length < 5000; n = walk.nextNode()) if (n.nodeValue.trim()) nodes.push(n);
+  let marks = 0;
+  for (const n of nodes) {
+    const v = n.nodeValue;
+    re.lastIndex = 0;
+    if (!re.test(v) || marks > 2000) continue;
+    re.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let at = 0;
+    for (const m of v.matchAll(re)) {
+      if (!m[0]) break;
+      frag.append(v.slice(at, m.index), h('mark', { class: 'find' }, m[0]));
+      at = m.index + m[0].length;
+      marks++;
+    }
+    frag.append(v.slice(at));
+    n.replaceWith(frag);
+  }
+}
+/** The hit `find` ({terms, line, text}) scrolled into the middle and flashed: in rendered Markdown the block that holds its line's words, in source its line. */
+function goToHit(body, find) {
+  const norm = (s) => s.toLowerCase().replace(/\]\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
+  const all = (s) => find.terms.every((t) => s.toLowerCase().replace(/\s+/g, ' ').includes(t));
+  let at = null;
+  const pre = body.querySelector('.code .src');
+  if (pre) {
+    const lh = parseFloat(getComputedStyle(pre).lineHeight) || 18;
+    const top = (find.line - 1) * lh - lh / 2;
+    at = [...pre.querySelectorAll('mark.find')].find((m) => m.offsetTop - pre.offsetTop >= top) ?? null;
+  } else {
+    const want = norm(String(find.text ?? '').replace(/…/g, '')).slice(0, 80);
+    const blocks = [...body.querySelectorAll('p, li, td, th, h1, h2, h3, h4, h5, h6, pre, blockquote, dt, dd')];
+    const leaf = (xs) => xs.sort((a, b) => a.textContent.length - b.textContent.length)[0] ?? null;
+    at = (want && leaf(blocks.filter((b) => norm(b.textContent).includes(want)))) || blocks.find((b) => all(b.textContent)) || null;
+  }
+  at ??= body.querySelector('mark.find');
+  if (!at) return;
+  at.scrollIntoView({ block: 'center' });
+  at.classList.add('found');
+  setTimeout(() => at.classList.remove('found'), 1600);
 }
 /** A link in document `from` (project-relative) to `href`: the project-relative path. */
 export function joinPath(from, href) {

@@ -1,11 +1,12 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fold, rollupStatus, findCycles } from '../src/core.mjs';
+import { fold, rollupStatus, findCycles, conflictSaid } from '../src/core.mjs';
 
 const ATF = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'atf.mjs');
 
@@ -23,6 +24,8 @@ const TEST_SOCKET = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfd-')), '
 process.env.ATF_SESSIOND_SOCKET = TEST_SOCKET;
 // nor your config folder (its projects, team mode, the sync's lock): one of this process's own
 process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-xdg-'));
+// nor your shared clones (~/atf/repos, src/repos.mjs)
+process.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
 after(async () => {
   const { call } = await import('../src/sessions.mjs');
   try {
@@ -600,6 +603,7 @@ test('tasks for the human: theirs to do, apart from what needs them now; a misfi
   run(['block', 'T1', '-m', 'please tell the payments team about the rounding bug'], w);
   run(['block', 'T1', '--for', 'human', '-m', 'please tell the payments team about the rounding bug']);
   assert.ok(run(['inbox', '--for', 'human']).some((i) => i.task === 'T1' && i.kind === 'question'));
+  assert.deepEqual(run(['show', 'T1']).history.filter((x) => x.to === 'blocked').map((x) => x.blocked), ['coordinator', 'human'], 'whom each wait was on (the Lanes)');
 
   // the coordinator reorganizes: a task for the human, the question becomes a wait on it
   const t3 = run(['add', 'Tell the payments team about the rounding bug', '--assign', 'human', '--desc', 'they own the ledger; ask them to check last week\'s refunds']).task;
@@ -4810,6 +4814,340 @@ test('Postgres: each devpod\'s sync process pushes writes at once and gets other
   }
 });
 
+test('backing up: opt-in, a passphrase locks a random key; a new devpod unlocks it; a new passphrase locks the same key; only the person turns it on', async () => {
+  const { seal, unseal, nameOf, newKey, unlockKey, lockKey, fingerprint } = await import('../src/backup.mjs');
+  // the encryption: what was sealed comes back; changed, or another key: refused
+  const k = Buffer.alloc(32, 7);
+  const box = seal(k, Buffer.from('the plan'));
+  assert.equal(unseal(k, box).toString(), 'the plan');
+  assert.notEqual(seal(k, Buffer.from('the plan')).toString('hex'), box.toString('hex'), 'a new nonce each time');
+  const bent = Buffer.from(box);
+  bent[bent.length - 1] ^= 1;
+  assert.throws(() => unseal(k, bent));
+  assert.throws(() => unseal(Buffer.alloc(32, 8), box));
+  assert.equal(nameOf(k, 'T-plan'), nameOf(k, 'T-plan'), 'a name: the same on any devpod');
+  assert.notEqual(nameOf(k, 'T-plan'), nameOf(Buffer.alloc(32, 8), 'T-plan'));
+  const made = newKey('correct horse battery');
+  assert.deepEqual(unlockKey('correct horse battery', made.rec), made.key);
+  assert.throws(() => unlockKey('wrong horse battery', made.rec), /wrong passphrase/);
+  const again = lockKey('new words for it', made.key);
+  assert.equal(again.fingerprint, made.rec.fingerprint, 'a new passphrase: the same key');
+  assert.equal(fingerprint(made.key), made.rec.fingerprint);
+
+  // the command line, against a folder (the tests' target)
+  const s = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: s.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: s.dir });
+  const remote = path.join(s.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const human = { ...s.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const devpod2 = { ...human, XDG_CONFIG_HOME: path.join(s.dir, 'xdg-2') };
+  const devpod3 = { ...human, XDG_CONFIG_HOME: path.join(s.dir, 'xdg-3') };
+  const atf = (args, input, env = human) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd: s.dir, env, input: input ?? '' });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  // off until turned on: nothing asked, nothing there
+  assert.deepEqual([atf(['status', '--to', to]).enabled, fs.existsSync(path.join(remote, 'own'))], [false, false]);
+  assert.match(atf(['on', '--to', to], 'too short\ntoo short\n').err, /at least 12/);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\nsomething else\n').err, /not the same/);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n', s.env).err, /your person's own/, 'not an agent\'s, not a coordinator\'s');
+  const on = atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n');
+  assert.deepEqual([on.code, on.first], [0, true]);
+  const keyFile = path.join(s.dir, 'xdg-config', 'atf', 'backup.key');
+  assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600, 'only you read the key here');
+  const keyOf = (f) => JSON.parse(fs.readFileSync(f, 'utf8')).key;
+  const there = fs.readFileSync(path.join(remote, 'own', 'lea@example.test', 'key.json'), 'utf8');
+  assert.ok(!there.includes(keyOf(keyFile)), 'the key is not there, only locked');
+  assert.deepEqual([atf(['status']).enabled, atf(['status']).matches], [true, true]);
+  // a new devpod: the passphrase unlocks the same key
+  assert.match(atf(['on', '--to', to], 'not the passphrase\n', devpod2).err, /wrong passphrase/);
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\n', devpod2).first, false);
+  assert.equal(keyOf(path.join(s.dir, 'xdg-2', 'atf', 'backup.key')), keyOf(keyFile));
+  // a new passphrase: the old one no longer unlocks; devpods with the key go on, unasked
+  assert.equal(atf(['passphrase'], 'correct horse battery\nnew words for it\nnew words for it\n').code, 0);
+  assert.equal(atf(['status'], '', devpod2).matches, true);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\n', devpod3).err, /wrong passphrase/);
+  assert.equal(atf(['on', '--to', to], 'new words for it\n', devpod3).code, 0);
+  // off: nothing more goes; on again here asks nothing
+  assert.equal(atf(['off']).enabled, false);
+  assert.equal(atf(['on', '--to', to], '').first, false);
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('backing up a private plan: its log and documents synced encrypted, as a shared plan\'s; left out, shared: not; the same plan on two devpods: renumbered, not forked', async () => {
+  const { backupRemote, backupTarget } = await import('../src/backup.mjs');
+  const { startSync } = await import('../src/syncd.mjs');
+  const { syncState } = await import('../src/sync.mjs');
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '', env = human, cwd = a.dir) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd, env, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  a.run(['add', 'A secret-sounding task title']);
+  assert.match(atf(['now']).err, /backing up is off/, 'nothing goes until it is on');
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  const now = atf(['now']);
+  assert.deepEqual(now.plans.map((p) => [p.plan, p.ok, p.pushed > 0]), [[plan, true, true]]);
+  // on the target: no plan id, no title, no event in the clear
+  const files = execFileSync('find', [remote, '-type', 'f']).toString().trim().split('\n');
+  const stored = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  assert.ok(!files.some((f) => f.includes(plan)), 'the plan is not named by its id');
+  for (const x of [plan, 'secret-sounding', 'task.created']) assert.ok(!stored.includes(x), `no ${x} in what is stored`);
+  // what is there, decrypted with the key: the plan's log
+  const key = Buffer.from(JSON.parse(fs.readFileSync(path.join(a.dir, 'xdg-config', 'atf', 'backup.key'), 'utf8')).key, 'base64');
+  const target = await backupTarget(to, { person: 'lea@example.test' });
+  const back = await backupRemote(target, key).pull(plan, 0);
+  const local = fs.readFileSync(path.join(rootA, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(back.map((e) => [e.seq, e.id]), local.map((e) => [e.seq, e.id]));
+  assert.equal(atf(['status']).plans.find((p) => p.plan === plan).pending, 0);
+  // the sync process: a write here goes at once
+  // the sync process runs here: with the sandbox's settings (its [backup], its key)
+  const xdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = a.env.XDG_CONFIG_HOME;
+  const sync = startSync({ lock: false, roots: () => [rootA], dirPollMs: 200 });
+  try {
+    await sync.ready;
+    assert.equal(sync.entries.size, 1, 'the private plan, backed up');
+    a.run(['add', 'Written while syncing']);
+    const until = async (f, ms = 10_000) => {
+      for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (await f()) return true;
+      return false;
+    };
+    assert.ok(await until(async () => (await backupRemote(target, key).pull(plan, 0)).some((e) => e.data?.title === 'Written while syncing')), 'pushed by the sync process');
+    assert.ok(await until(() => syncState(rootA, plan).synced === local.length + 1));
+  } finally {
+    await sync.stop();
+    if (xdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = xdg;
+  }
+  // left out: nothing more of it goes; taken in again: it does
+  assert.equal(atf(['off', plan]).leftOut, true);
+  a.run(['add', 'Not backed up']);
+  assert.deepEqual(atf(['now']).plans, []);
+  assert.equal(atf(['status']).plans.find((p) => p.plan === plan).leftOut, true);
+  assert.equal(atf(['on', plan]).leftOut, false);
+  assert.equal(atf(['now']).plans[0].pushed, 1);
+  // the same plan on a second devpod (as a restore will make it): both write while apart
+  const b = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: b.dir });
+  const rootB = path.join(b.dir, '.atf');
+  fs.cpSync(path.join(rootA, 'plans', plan), path.join(rootB, 'plans', plan), { recursive: true });
+  const humanB = { ...b.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\n', humanB, b.dir).code, 0);
+  a.run(['add', 'On devpod A', '--plan', plan]);
+  b.run(['add', 'On devpod B', '--plan', plan]);
+  assert.equal(atf(['now', '--plan', plan]).plans[0].ok, true);
+  const nb = atf(['now', '--plan', plan], '', humanB, b.dir);
+  assert.equal(nb.plans[0].ok, true);
+  assert.equal(nb.plans[0].fetched, 1, 'B got A\'s');
+  atf(['now', '--plan', plan]);
+  const tasks = (dir) => JSON.parse(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan, '--json'], { cwd: dir, env: human }).toString()).tasks;
+  const ta = tasks(a.dir);
+  const tb = tasks(b.dir);
+  assert.deepEqual(Object.keys(ta).sort(), Object.keys(tb).sort(), 'one plan, not two');
+  const titles = Object.values(ta).map((t) => t.title);
+  assert.ok(titles.includes('On devpod A') && titles.includes('On devpod B'), 'both kept: one renumbered');
+  // documents: encrypted under a name of their own, on the other devpod written into its
+  // folder; what a shared plan would hold back as a secret is backed up (only its person reads it)
+  const docsA = path.join(rootA, 'plans', plan, 'docs');
+  const docsB = path.join(rootB, 'plans', plan, 'docs');
+  fs.mkdirSync(path.join(docsA, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), '# The fee rules\nlate after 30 days\n');
+  fs.writeFileSync(path.join(docsA, 'keys.txt'), 'aws: AKIAZ7Q3M4N5P6R8T2VW\n');
+  assert.equal(atf(['now', '--plan', plan]).plans[0].ok, true);
+  const blobs = fs.readdirSync(path.join(remote, 'own', 'lea@example.test', 'blobs'));
+  assert.equal(blobs.length, 2);
+  const shas = ['# The fee rules\nlate after 30 days\n', 'aws: AKIAZ7Q3M4N5P6R8T2VW\n'].map((x) => crypto.createHash('sha256').update(x).digest('hex'));
+  assert.ok(!blobs.some((b) => shas.includes(b)), 'not named by their sha256');
+  const inBlobs = blobs.map((b) => fs.readFileSync(path.join(remote, 'own', 'lea@example.test', 'blobs', b), 'latin1')).join('');
+  assert.ok(!inBlobs.includes('fee rules') && !inBlobs.includes('AKIA'), 'encrypted');
+  assert.equal(atf(['now', '--plan', plan], '', humanB, b.dir).plans[0].ok, true);
+  assert.equal(fs.readFileSync(path.join(docsB, 'notes', 'design.md'), 'utf8'), '# The fee rules\nlate after 30 days\n');
+  assert.equal(fs.readFileSync(path.join(docsB, 'keys.txt'), 'utf8'), 'aws: AKIAZ7Q3M4N5P6R8T2VW\n', 'not held back');
+  target.close();
+  fs.rmSync(a.dir, { recursive: true, force: true });
+  fs.rmSync(b.dir, { recursive: true, force: true });
+});
+
+test('restoring backed-up plans on a new devpod: listed by title after the passphrase, brought back with log and documents, backed up on from there', async () => {
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '', env = human, cwd = a.dir) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd, env, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  a.run(['add', 'Fee rules']);
+  a.run(['plan', 'update', '--title', 'Late fees']);
+  fs.mkdirSync(path.join(rootA, 'plans', plan, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(rootA, 'plans', plan, 'docs', 'design.md'), 'late after 30 days\n');
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  assert.equal(atf(['now']).plans[0].ok, true);
+
+  // a new devpod: nothing of it here, not even the key
+  const b = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
+  fs.writeFileSync(path.join(b, '.gitconfig'), '[user]\n\temail = lea@example.test\n');
+  const envB = { ...human, XDG_CONFIG_HOME: path.join(b, 'xdg'), GIT_CONFIG_GLOBAL: path.join(b, '.gitconfig'), ATF_REGISTRY: path.join(b, 'registry.json') };
+  const restore = (args, input = '') => atf(['restore', '--to', to, ...args], input, envB, b);
+  assert.match(restore([], 'not the passphrase\n').err, /wrong passphrase/);
+  assert.match(atf(['restore', '--to', to], 'correct horse battery\n', { ...envB, ATF_ROLE: 'coordinator' }, b).err, /your person's own/);
+  const listed = restore([], 'correct horse battery\n');
+  assert.deepEqual(listed.plans.map((x) => [x.id, x.title, x.here]), [[plan, 'Late fees', false]], 'by its title now, not as created');
+  assert.equal(atf(['status'], '', envB, b).enabled, true, 'the passphrase turned it on here');
+  assert.match(restore(['no-such-plan']).err, /no backed-up plan/);
+  const proj = path.join(b, 'work');
+  const r = restore([plan, '--dir', proj]);
+  assert.deepEqual([r.code, r.restored[0].dir], [0, proj]);
+  const show = (cwd, env) => JSON.parse(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan, '--json'], { cwd, env }).toString());
+  const st = show(proj, envB);
+  assert.deepEqual([st.title, Object.values(st.tasks).map((t) => t.title)], ['Late fees', ['Fee rules']]);
+  assert.equal(fs.readFileSync(path.join(proj, '.atf', 'plans', plan, 'docs', 'design.md'), 'utf8'), 'late after 30 days\n');
+  assert.match(restore([plan, '--dir', proj]).err, /here already/);
+  // backed up on from there: B writes, A gets it
+  execFileSync('node', [ATF, 'add', 'Written on B', '--plan', plan, '--json'], { cwd: proj, env: envB });
+  assert.equal(atf(['now', '--plan', plan], '', envB, proj).plans[0].pushed, 1);
+  assert.equal(atf(['now', '--plan', plan]).plans[0].fetched, 1);
+  assert.ok(Object.values(show(a.dir, human).tasks).some((t) => t.title === 'Written on B'));
+  fs.rmSync(a.dir, { recursive: true, force: true });
+  fs.rmSync(b, { recursive: true, force: true });
+});
+
+test('a backed-up private plan is put away as a shared one: its documents go, Continue fetches them back; refused while something is only here', async () => {
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '') => {
+    const r = spawnSync('node', [ATF, ...args, '--json'], { cwd: a.dir, env: human, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  const docs = path.join(rootA, 'plans', plan, 'docs');
+  fs.mkdirSync(docs, { recursive: true });
+  fs.writeFileSync(path.join(docs, 'design.md'), 'late after 30 days\n');
+  // not backed up: as before, only its task directories would go
+  assert.equal(atf(['plan', 'away', plan]).backedUp, false);
+  assert.equal(atf(['backup', 'on', '--to', `dir:${remote}`], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  // the backup out of reach, something only here: refused
+  fs.renameSync(remote, `${remote}.gone`);
+  const no = atf(['plan', 'away', plan, '--yes']);
+  assert.notEqual(no.code, 0);
+  assert.match(no.blockers.join(' '), /not backed up yet \(not reachable/);
+  assert.ok(fs.existsSync(path.join(docs, 'design.md')), 'nothing removed');
+  fs.renameSync(`${remote}.gone`, remote);
+  // reachable: backed up first, then put away, its documents too
+  const r = atf(['plan', 'away', plan, '--yes']);
+  assert.deepEqual([r.code, r.done, r.backedUp, r.blockers], [0, true, true, []]);
+  assert.ok(!fs.existsSync(docs), 'its documents went');
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'events.jsonl')), 'its log stays: read-only');
+  assert.equal(atf(['add', 'While away', '--plan', plan]).code, 1, 'read-only');
+  // continue: the documents back from the backup
+  const c = atf(['plan', 'continue', plan]);
+  assert.equal(c.code, 0);
+  assert.equal(fs.readFileSync(path.join(docs, 'design.md'), 'utf8'), 'late after 30 days\n');
+  // put away again, then backing up off: continuing says where its documents are
+  assert.equal(atf(['plan', 'away', plan, '--yes']).done, true);
+  atf(['backup', 'off']);
+  assert.match(atf(['plan', 'continue', plan]).err, /in its backup: atf backup on/);
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'away.json')), 'still put away');
+  atf(['backup', 'on']);
+  assert.equal(atf(['plan', 'continue', plan]).code, 0);
+  assert.ok(fs.existsSync(path.join(docs, 'design.md')));
+  fs.rmSync(a.dir, { recursive: true, force: true });
+});
+
+test('Postgres: backups are in tables nobody may read; only the functions reach them, each person their own', async (t) => {
+  const { startPg } = await import('./pg-server.mjs');
+  const pg = await startPg();
+  if (!pg) return t.skip('no PostgreSQL to run (Homebrew postgresql@16, or $ATF_TEST_PG_BIN)');
+  const { schemaSql } = await import('../src/remotes/postgres.mjs');
+  const { backupTarget, newKey, lockKey, unlockKey } = await import('../src/backup.mjs');
+  const targets = [];
+  try {
+    pg.psql(schemaSql());
+    pg.psql(schemaSql()); // safe to run again
+    pg.psql(`create role lea login password 'lea-pw'; create role greg login password 'greg-pw'; grant atf_team to lea, greg;
+      insert into atf_people values ('lea', 'lea@example.test', 'Lea'), ('greg', 'greg@example.test', 'Greg');`);
+    const as = async (user) => {
+      const x = await backupTarget('postgres', { pg: { host: '127.0.0.1', port: pg.port, database: 'postgres', user, ssl: 'require', token_command: `echo ${user}-pw` } });
+      targets.push(x);
+      return x;
+    };
+    const lea = await as('lea');
+    const greg = await as('greg');
+    assert.equal(await lea.getKey(), null, 'never set up');
+    const made = newKey('correct horse battery');
+    assert.equal(await lea.setKey(made.rec, null), true);
+    assert.equal(await lea.setKey(newKey('another one here').rec, null), false, 'set up once: not over it');
+    assert.deepEqual(unlockKey('correct horse battery', await lea.getKey()), made.key);
+    assert.equal(await greg.getKey(), null, 'Greg gets his own, not Lea\'s');
+    // a new passphrase: over the one it was, for the same key only
+    const re = lockKey('new words for it', made.key);
+    assert.equal(await lea.setKey(re, Buffer.from('not it')), false);
+    assert.equal(await lea.setKey(lockKey('new words for it', Buffer.alloc(32, 1)), made.rec.locked), false, 'another key: refused');
+    assert.equal(await lea.setKey(re, made.rec.locked), true);
+    assert.deepEqual(unlockKey('new words for it', await lea.getKey()), made.key);
+    const denied = (sql, user) => assert.throws(() => pg.psql(sql, user, `${user}-pw`), /permission denied/, sql);
+    // a plan's log through the functions: encrypted, numbered, each person's own
+    const { backupRemote } = await import('../src/backup.mjs');
+    const ev = (id, title) => ({ id, ts: new Date().toISOString(), plan: 'my-plan', type: 'task.created', task: id, actor: { id: 'human' }, data: { title } });
+    const r = backupRemote(lea, made.key);
+    const first = await r.push('my-plan', [ev('e1', 'One'), ev('e2', 'Two')], 0, { strict: true });
+    assert.deepEqual(first.map((x) => x.seq), [1, 2]);
+    assert.deepEqual((await r.push('my-plan', [ev('e2', 'Two'), ev('e3', 'Three')], 2, { strict: true })).map((x) => x.seq), [2, 3], 'a push repeated keeps its number');
+    assert.equal(await r.push('my-plan', [ev('e4', 'Four')], 1, { strict: true }), null, 'strict: something was pushed since');
+    assert.deepEqual((await r.pull('my-plan', 1)).map((e) => [e.seq, e.id, e.data.title]), [[2, 'e2', 'Two'], [3, 'e3', 'Three']]);
+    assert.deepEqual(await backupRemote(greg, made.key).pull('my-plan', 0), [], 'Greg reaches only his own, even with the key');
+    const { backedUpPlans } = await import('../src/backup.mjs');
+    assert.deepEqual((await backedUpPlans(lea, made.key)).map((x) => [x.id, x.events]), [['my-plan', 3]], 'listed for restoring');
+    assert.deepEqual(await backedUpPlans(greg, made.key), []);
+    const raw = pg.psql("select plan || ' ' || encode(data, 'escape') from atf_own_events");
+    assert.ok(!raw.includes('my-plan') && !raw.includes('Three') && !raw.includes('task.created'), 'an admin sees no plan, no title');
+    // documents: encrypted under an HMAC of their sha, each person's own
+    await r.putBlob('ab'.repeat(32), Buffer.from('the fee rules'));
+    await r.putBlob('ab'.repeat(32), Buffer.from('the fee rules')); // again: nothing changes
+    assert.equal((await r.getBlob('ab'.repeat(32))).toString(), 'the fee rules');
+    assert.equal(await backupRemote(greg, made.key).getBlob('ab'.repeat(32)), null, 'not Greg\'s');
+    const blobRows = pg.psql("select id || ' ' || encode(data, 'escape') from atf_own_blobs");
+    assert.ok(!blobRows.includes('ab'.repeat(32)) && !blobRows.includes('fee rules'), 'an admin sees no sha, no content');
+    denied('select * from atf_own_blobs', 'greg');
+    // the tables themselves: nobody in the team reads or writes them, nor makes objects in public
+    denied('select * from atf_own_events', 'greg');
+    denied('select * from atf_own_events', 'lea');
+    denied('select * from atf_own_keys', 'greg');
+    denied("insert into atf_own_keys values ('lea@example.test', '', '', '{}', 'x')", 'greg');
+    denied('create function public.atf_person() returns text language sql as $$ select 1::text $$', 'greg');
+    denied('create table public.mine (x int)', 'greg');
+  } finally {
+    for (const x of targets) await x.close();
+    await pg.stop();
+  }
+});
+
 test('atf team check: the token, the connection, who you are, LISTEN/NOTIFY', async (t) => {
   const { startPg } = await import('./pg-server.mjs');
   const pg = await startPg();
@@ -4869,9 +5207,13 @@ test('a directory per task: a worktree per repository on one branch, recorded by
   assert.deepEqual([ws.name, ws.branch, ws.repos.map((x) => x.name).sort(), ws.person], ['T1-cancellation-fees', `atf/${plan}/T1`, ['payment-service', 'web-app'], 'lead@example.test']);
   assert.ok(ws.repos.every((x) => !x.url.startsWith(a.dir) || x.url.endsWith('.git')), 'by remote URL');
   assert.ok(!JSON.stringify(ws).includes(r.dir), 'no local path in the log');
+  // worktrees of the shared clone (one per repository on the devpod: src/repos.mjs), made from Lea's clone
+  assert.ok(fs.realpathSync(g(path.join(r.dir, 'web-app'), 'rev-parse', '--path-format=absolute', '--git-common-dir')).startsWith(fs.realpathSync(process.env.ATF_REPOS_DIR)), 'the shared clone');
   // T2 in parallel on payment-service: its own worktree; the coordinator is warned
-  a.run(['workspace', 'T2', '--repo', pay]);
+  const r2 = a.run(['workspace', 'T2', '--repo', pay]);
   assert.equal(g(path.join(a.dir, 'T2-invoice-layout', 'payment-service'), 'rev-parse', '--abbrev-ref', 'HEAD'), `atf/${plan}/T2`);
+  assert.match(r2.made[0].how, /a new branch from origin\/main/, 'the default branch, not what a clone has checked out');
+  assert.throws(() => g(path.join(a.dir, 'T2-invoice-layout', 'payment-service'), 'rev-parse', '--abbrev-ref', '@{u}'), 'tracking nothing: a plain push never lands on main');
   const show = execFileSync('node', [ATF, 'plan', 'show'], { cwd: a.dir, env: a.env }).toString();
   assert.match(show, /task directories:[\s\S]*T1 T1-cancellation-fees[\s\S]*T2 T2-invoice-layout/);
   assert.match(show, /payment-service: changed by T1.* and T2.* at the same time/);
@@ -4892,6 +5234,12 @@ test('a directory per task: a worktree per repository on one branch, recorded by
   fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
   fs.copyFileSync(path.join(root, 'plans', plan, 'events.jsonl'), path.join(rootB, 'plans', plan, 'events.jsonl'));
   clone(b.dir, 'payment-service'); // Greg has payment-service, not web-app
+  // his devpod: his own shared clones; web-app's remote out of reach for now
+  const gregRepos = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-greg-'));
+  b.env.ATF_REPOS_DIR = gregRepos;
+  const leaRepos = process.env.ATF_REPOS_DIR;
+  process.env.ATF_REPOS_DIR = gregRepos;
+  fs.renameSync(path.join(remotes, 'web-app.git'), path.join(remotes, 'web-app.away'));
   const rb = b.run(['workspace', 'T1', '--plan', plan]);
   assert.equal(rb.dir, path.join(fs.realpathSync(b.dir), 'T1-cancellation-fees'), 'under Greg\'s own project folder');
   assert.deepEqual(rb.made.map((m) => [m.name, m.how]), [['payment-service', 'the pushed branch']]);
@@ -4899,12 +5247,14 @@ test('a directory per task: a worktree per repository on one branch, recorded by
   assert.deepEqual(rb.missing.map((m) => m.name), ['web-app']);
   // before an agent (or a task's coordinator) starts: a missing directory made here; refused, naming the clone, when it cannot be
   const stB = b.run(['plan', 'show', '--plan', plan]);
-  assert.throws(() => W.ensureWorkspace(rootB, plan, stB, sub), /T1's directory cannot be made on this devpod: no clone of web-app/, 'not started in the wrong place');
-  clone(b.dir, 'web-app');
+  assert.throws(() => W.ensureWorkspace(rootB, plan, stB, sub), /T1's directory cannot be made on this devpod: web-app/, 'not started in the wrong place');
+  // reachable again: cloned from its URL, no clone of Greg's needed
+  fs.renameSync(path.join(remotes, 'web-app.away'), path.join(remotes, 'web-app.git'));
   const eb = W.ensureWorkspace(rootB, plan, stB, sub);
   assert.deepEqual([eb.task, fs.realpathSync(eb.dir), eb.made.map((m) => m.name)], ['T1', rb.dir, ['web-app']], 'the missing repository added, for the subtask too');
   assert.deepEqual(W.ensureWorkspace(rootB, plan, stB, 'T1').made, [], 'there already: nothing done');
   assert.equal(W.ensureWorkspace(rootB, plan, { ...stB, tasks: { ...stB.tasks, T3: { id: 'T3', path: [] } } }, 'T3'), null, 'no directory recorded');
+  process.env.ATF_REPOS_DIR = leaRepos;
   // an older plan: no setting, nothing said about task directories
   const old = sandbox();
   const oldRoot = path.join(old.dir, '.atf');
@@ -4918,6 +5268,526 @@ test('a directory per task: a worktree per repository on one branch, recorded by
   assert.match(coordinatorPrompt(st, 'fresh', 'lead'), /This plan uses task directories/);
   old.run(['plan', 'update', '--task-dirs', 'on']);
   assert.equal(old.run(['plan', 'show']).task_dirs, true, 'opted in');
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('a plan\'s repositories: one clone per devpod, its checkout to read linked (read-only), recorded by URL; clones made behind ATF\'s back found', () => {
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const origin = (name) => {
+    const bare = path.join(remotes, `${name}.git`);
+    g(remotes, 'init', '-q', '--bare', '-b', 'main', bare);
+    const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+    g(seed, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(seed, 'README'), name);
+    g(seed, 'add', '.');
+    g(seed, '-c', 'user.email=s@x', '-c', 'user.name=s', 'commit', '-qm', 'seed');
+    g(seed, 'push', '-q', bare, 'main');
+    fs.rmSync(seed, { recursive: true, force: true });
+    return bare;
+  };
+  const shop = origin('shop');
+  const docs = origin('docs-site');
+  const a = sandbox();
+  const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-lea-'));
+  a.env.ATF_REPOS_DIR = repos;
+  // by URL: cloned once, its checkout to read linked into the plan's folder, recorded
+  const r = a.run(['plan', 'repo', 'add', shop, '--why', 'the fee rules live here']);
+  assert.equal(r.registered, true);
+  assert.equal(r.link.how, 'linked');
+  const link = path.join(a.dir, 'shop');
+  assert.equal(fs.readFileSync(path.join(link, 'README'), 'utf8'), 'shop', 'readable in the plan\'s folder');
+  assert.ok(fs.realpathSync(link).startsWith(fs.realpathSync(repos)), 'the shared checkout');
+  assert.throws(() => fs.writeFileSync(path.join(link, 'README'), 'x'), 'read-only: the same for every plan');
+  assert.throws(() => g(link, 'checkout', '-q', '--detach', 'HEAD~0'), 'not moved by git either');
+  assert.equal(a.run(['plan', 'repo', 'add', shop]).registered, false, 'once');
+  // a clone made behind ATF's back (models use git): taken in when looking (src/planrepos.mjs), marked found
+  g(a.dir, 'clone', '-q', docs, 'docs-site');
+  const l1 = a.run(['plan', 'repo']);
+  assert.deepEqual(l1.taken.map((t) => [t.name, t.at]), [['docs-site', 'docs-site']]);
+  assert.deepEqual(l1.repos.map((x) => [x.name, x.here, x.why]), [['shop', 'linked', 'the fee rules live here'], ['docs-site', 'clone', 'found: cloned into docs-site/']]);
+  assert.deepEqual(l1.found, [], 'the plan\'s now');
+  const r2 = a.run(['plan', 'repo', 'add', path.join(a.dir, 'docs-site')]);
+  assert.deepEqual([r2.registered, r2.link.how], [false, 'clone'], 'already the plan\'s; the clone stays under its name');
+  assert.deepEqual(a.run(['plan', 'repo']).found, []);
+  // a task changing shop: a worktree of the shared clone; removing shop refused while it is open
+  a.run(['add', 'Fees']);
+  a.run(['workspace', 'T1', '--repo', link]);
+  assert.match(a.runFail(['plan', 'repo', 'remove', 'shop']).error, /changed by T1/);
+  a.run(['start', 'T1']);
+  a.run(['done', 'T1', '-m', 'done']);
+  a.run(['plan', 'repo', 'remove', 'shop']);
+  assert.ok(!fs.existsSync(link), 'unlinked');
+  assert.deepEqual(a.run(['plan', 'repo']).repos.map((x) => x.name), ['docs-site']);
+  a.run(['plan', 'repo', 'add', shop]);
+  // another devpod: the plan's log, its own clones: sync clones and links what is missing
+  const b = sandbox();
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  fs.mkdirSync(path.join(b.dir, '.atf', 'plans', plan), { recursive: true });
+  fs.copyFileSync(path.join(a.dir, '.atf', 'plans', plan, 'events.jsonl'), path.join(b.dir, '.atf', 'plans', plan, 'events.jsonl'));
+  b.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-greg-'));
+  assert.deepEqual(b.run(['plan', 'repo', '--plan', plan]).repos.map((x) => [x.name, x.here]).sort(), [['docs-site', 'missing'], ['shop', 'missing']]);
+  const sy = b.run(['plan', 'repo', 'sync', '--plan', plan]);
+  assert.deepEqual(sy.links.map((x) => [x.name, x.how]).sort(), [['docs-site', 'linked'], ['shop', 'linked']]);
+  assert.equal(fs.readFileSync(path.join(b.dir, 'docs-site', 'README'), 'utf8'), 'docs-site');
+  // the plan shows them: read, or changed by its tasks
+  const show = execFileSync('node', [ATF, 'plan', 'show', '--plan', plan], { cwd: b.dir, env: b.env }).toString();
+  assert.match(show, /repositories:[\s\S]*docs-site[^\n]*read/);
+  // the remote moves on: update brings the checkout to its latest
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'clone', '-q', shop, 'x');
+  fs.writeFileSync(path.join(seed, 'x', 'README'), 'shop v2');
+  g(path.join(seed, 'x'), '-c', 'user.email=s@x', '-c', 'user.name=s', 'commit', '-qam', 'v2');
+  g(path.join(seed, 'x'), 'push', '-q', 'origin', 'main');
+  b.run(['plan', 'repo', 'update', 'shop', '--plan', plan]);
+  assert.equal(fs.readFileSync(path.join(b.dir, 'shop', 'README'), 'utf8'), 'shop v2');
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('handing a plan\'s own clone over: its branches, stashes, tags kept in the shared clone, then it goes and its path links the checkout; refused while something would be lost', () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const shop = path.join(remotes, 'shop.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', shop);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'shop');
+  fs.writeFileSync(path.join(seed, '.gitignore'), 'node_modules/\n.env\n');
+  g(seed, 'add', '.');
+  g(seed, 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', shop, 'main');
+  const repos = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  // Lea's plan: her own clone, working on a branch not pushed, a stash, a tag, build output and a .env
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = repos;
+  g(a.dir, 'clone', '-q', shop, 'shop');
+  const mine = path.join(a.dir, 'shop');
+  g(mine, 'checkout', '-qb', 'feature/fees');
+  fs.writeFileSync(path.join(mine, 'fees.txt'), 'fees');
+  g(mine, 'add', '.');
+  g(mine, 'commit', '-qm', 'fees');
+  const fees = g(mine, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(mine, 'README'), 'half done');
+  g(mine, 'stash', '-q');
+  g(mine, 'tag', 'v1');
+  fs.mkdirSync(path.join(mine, 'node_modules', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(mine, 'node_modules', 'x', 'i.js'), 'x'.repeat(5000));
+  fs.writeFileSync(path.join(mine, '.env'), 'SECRET=1');
+  // what it would do: nothing done
+  const dry = a.run(['plan', 'repo', 'hand-over', 'shop']);
+  assert.equal(dry.dry, true);
+  const rep = dry.clones[0];
+  assert.deepEqual(rep.blockers, []);
+  assert.deepEqual(rep.branches.map((b) => [b.name, b.how, b.pushed]).sort(), [['feature/fees', 'new', false], ['main', 'new', true]]);
+  assert.equal(rep.stashes, 1);
+  assert.deepEqual(rep.ignored.map((i) => [i.path, i.built]), [['.env', false], ['node_modules', true]], 'build output rebuilt, .env kept aside: said first');
+  assert.ok(fs.statSync(mine).isDirectory() && !fs.lstatSync(mine).isSymbolicLink(), 'nothing done without --yes');
+  // not while something would be lost
+  fs.writeFileSync(path.join(mine, 'new.txt'), 'x');
+  assert.match(a.runFail(['plan', 'repo', 'hand-over', 'shop', '--yes']).clones[0].blockers[0], /changes not committed/);
+  fs.rmSync(path.join(mine, 'new.txt'));
+  // handed over
+  const done = a.run(['plan', 'repo', 'hand-over', 'shop', '--yes']).clones[0];
+  assert.equal(done.done, true);
+  assert.ok(fs.lstatSync(mine).isSymbolicLink(), 'its path links the checkout to read');
+  assert.equal(fs.readFileSync(path.join(mine, 'README'), 'utf8'), 'shop');
+  const bare = fs.readdirSync(repos, { recursive: true }).map((f) => path.join(repos, f)).find((f) => f.endsWith('shop.git') && fs.existsSync(path.join(f, 'HEAD')));
+  assert.equal(g(bare, 'rev-parse', 'refs/heads/feature/fees'), fees, 'the branch not pushed: kept');
+  assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', 'shop', '.env'), 'utf8'), 'SECRET=1', 'its .env moved aside, not lost');
+  assert.ok(g(bare, 'rev-parse', 'refs/atf/stash/shop/0'), 'the stash: kept as a ref');
+  assert.ok(g(bare, 'rev-parse', 'refs/tags/v1'), 'the tag');
+  assert.deepEqual(a.run(['plan', 'repo']).repos.map((r) => [r.name, r.here]), [['shop', 'linked']], 'the plan\'s now');
+  assert.deepEqual(a.run(['plan', 'repo', 'hand-over', '--all']).clones, [], 'nothing left to hand over');
+  // a task directory from it carries on the branch
+  a.run(['add', 'Fees']);
+  const ws = a.run(['workspace', 'T1', '--repo', mine, '--branch', 'feature/fees']);
+  assert.equal(fs.readFileSync(path.join(ws.dir, 'shop', 'fees.txt'), 'utf8'), 'fees');
+  // Greg's plan on the same devpod (another folder): his clone, a branch of the same name that differs
+  const b = sandbox();
+  b.env.ATF_REPOS_DIR = repos;
+  g(b.dir, 'clone', '-q', shop, 'shop');
+  const his = path.join(b.dir, 'shop');
+  g(his, 'checkout', '-qb', 'feature/fees');
+  fs.writeFileSync(path.join(his, 'other.txt'), 'other');
+  g(his, 'add', '.');
+  g(his, 'commit', '-qm', 'other');
+  assert.match(b.run(['plan', 'repo', 'hand-over', '--all']).clones[0].blockers.join(), /differ from the shared clone's of the same name \(feature\/fees\)/);
+  g(his, 'branch', '-qm', 'feature/fees', 'feature/other-fees');
+  const hd = b.run(['plan', 'repo', 'hand-over', '--all', '--yes']).clones[0];
+  assert.equal(hd.done, true);
+  assert.ok(hd.freed > 0, 'its disk freed');
+  assert.ok(g(bare, 'rev-parse', 'refs/heads/feature/other-fees'), 'his branch with Lea\'s in the one clone');
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('atf disk: task directories with their size and whether each can go; removed when nothing would be lost, back with atf workspace', async () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const shop = path.join(remotes, 'shop.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', shop);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'shop');
+  fs.writeFileSync(path.join(seed, '.gitignore'), 'node_modules/\n.env\n');
+  g(seed, 'add', '.');
+  g(seed, 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', shop, 'main');
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  a.run(['plan', 'repo', 'add', shop]);
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  const link = path.join(a.dir, 'shop');
+  for (const t of ['Merged', 'Not pushed', 'Half done']) a.run(['add', t]);
+  const dir = {};
+  for (const id of ['T1', 'T2', 'T3']) dir[id] = a.run(['workspace', id, '--repo', link]).dir;
+  const commit = (id, file) => {
+    const at = path.join(dir[id], 'shop');
+    fs.writeFileSync(path.join(at, file), id);
+    g(at, 'add', '.');
+    g(at, 'commit', '-qm', id);
+    return at;
+  };
+  // T1: merged into main, done
+  const t1 = commit('T1', 'one.txt');
+  g(t1, 'push', '-q', 'origin', 'HEAD:main');
+  g(t1, 'fetch', '-q', 'origin');
+  a.run(['start', 'T1']);
+  a.run(['done', 'T1', '-m', 'merged']);
+  // T2: committed, not pushed; its build output, a .env, an agent's notes beside the repository
+  const t2 = commit('T2', 'two.txt');
+  fs.mkdirSync(path.join(t2, 'node_modules'));
+  fs.writeFileSync(path.join(t2, 'node_modules', 'x.js'), 'x'.repeat(4000));
+  fs.writeFileSync(path.join(t2, '.env'), 'TOKEN=1');
+  fs.writeFileSync(path.join(dir.T2, 'notes.md'), 'what I found');
+  // T3: changes not committed
+  fs.writeFileSync(path.join(dir.T3, 'shop', 'README'), 'half');
+  const d = a.run(['disk']);
+  const row = (id) => d.plans[0].dirs.find((x) => x.task === id);
+  assert.equal(d.plans[0].dirs[0].task, 'T1', 'a finished task whose work is merged first');
+  assert.deepEqual([row('T1').canGo, row('T1').repos[0].state], [true, 'merged']);
+  assert.deepEqual([row('T2').canGo, row('T2').finished, row('T2').holds, row('T2').repos[0].state], [false, false, [], 'local'], 'nothing would be lost, but T2 is open: its agent works there');
+  assert.deepEqual(row('T2').kept.map((k) => k.path).sort(), ['notes.md', path.join('shop', '.env')], 'build output is rebuilt; the rest kept aside');
+  assert.equal(row('T3').canGo, false);
+  assert.match(row('T3').holds[0], /changes not committed/);
+  assert.ok(row('T2').size > 0);
+  // something working in T2's directory keeps it
+  const sleeper = spawn('sleep', ['30'], { cwd: dir.T2, stdio: 'ignore' });
+  try {
+    const busy = a.runFail(['disk', 'remove', 'T2', '--open', '--yes']);
+    assert.match(busy.dirs[0].holds.join(), /in use: sleep/);
+    assert.ok(fs.existsSync(dir.T2));
+  } finally {
+    sleeper.kill();
+  }
+  // without --yes: what it would do
+  const dry = a.run(['disk', 'remove', '--can-go']);
+  assert.deepEqual(dry.dirs.map((x) => x.task), ['T1'], 'finished tasks only');
+  assert.ok(fs.existsSync(dir.T1));
+  const done = a.run(['disk', 'remove', '--can-go', '--yes']);
+  assert.ok(done.freed > 0);
+  assert.ok(!fs.existsSync(dir.T1) && fs.existsSync(dir.T2) && fs.existsSync(dir.T3), 'the open ones stay');
+  // an open task's directory by name: refused, unless asked for with --open
+  assert.match(execFileSync('node', [ATF, 'disk', 'remove', 'T2'], { cwd: a.dir, env: a.env }).toString(), /open \(todo\): its agent works here; atf disk remove T2 --open/);
+  assert.equal(a.runFail(['disk', 'remove', 'T2', '--yes']).dirs[0].finished, false);
+  assert.ok(fs.existsSync(dir.T2));
+  a.run(['disk', 'remove', 'T2', '--open', '--yes']);
+  assert.ok(!fs.existsSync(dir.T2) && fs.existsSync(dir.T3), 'T3 stays: changes not committed');
+  assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', path.basename(dir.T2), 'shop', '.env'), 'utf8'), 'TOKEN=1');
+  assert.equal(fs.readFileSync(path.join(a.dir, '.atf', 'kept', path.basename(dir.T2), 'notes.md'), 'utf8'), 'what I found');
+  // back when someone starts on it: its branch was kept
+  a.run(['workspace', 'T2']);
+  assert.equal(fs.readFileSync(path.join(dir.T2, 'shop', 'two.txt'), 'utf8'), 'T2');
+  // every plan here, and the shared clones
+  const all = a.run(['disk', '--all']);
+  assert.equal(all.shared.length, 1);
+  assert.equal(all.shared[0].worktrees.length, 2, 'T2 and T3');
+  assert.match(execFileSync('node', [ATF, 'disk', '--all'], { cwd: a.dir, env: a.env }).toString(), /shared clones/);
+  // atf-web: the plan's task directories with their disk; one removed with its button
+  const sock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfw-')), 'sd.sock');
+  const saved = { ...process.env };
+  Object.assign(process.env, a.env, { ATF_SESSIOND_SOCKET: sock, ATF_SESSIONS_STATE_DIR: path.join(a.dir, 'sessions-state'), ATF_ACTOR: '', ATF_ROLE: '' });
+  delete process.env.HERDR_ENV;
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const { call } = await import('../src/sessions.mjs');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+  const H = { cookie: 'atf_token=tok' };
+  const qs = `root=${encodeURIComponent(fs.realpathSync(path.join(a.dir, '.atf')))}&plan=${plan}`;
+  try {
+    const wd = await (await fetch(`http://127.0.0.1:${w.port}/api/disk?${qs}`, { headers: H })).json();
+    assert.deepEqual(wd.dirs.map((x) => [x.task, x.here, x.canGo]), [['T2', true, false], ['T3', true, false], ['T1', false, false]], 'open tasks: no Remove');
+    // T2 finished: its Remove
+    a.run(['start', 'T2']);
+    a.run(['done', 'T2', '-m', 'done']);
+    const r = await fetch(`http://127.0.0.1:${w.port}/api/disk/remove`, { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ root: fs.realpathSync(path.join(a.dir, '.atf')), plan, tasks: ['T2', 'T3'] }) });
+    const rr = await r.json();
+    assert.equal(r.status, 409, 'not all of them');
+    assert.deepEqual(rr.dirs.map((x) => [x.task, x.removed]), [['T2', true], ['T3', false]]);
+    assert.match(rr.dirs[1].error, /T3-half-done stays: shop: changes not committed \(1: README\)/, 'what would be lost first; the file named whole');
+    assert.ok(!fs.existsSync(dir.T2) && fs.existsSync(dir.T3));
+    // closing the plan offers its directories: an open task's too now (T4), not what would be lost (T3)
+    a.run(['add', 'Later']);
+    dir.T4 = a.run(['workspace', 'T4', '--repo', link]).dir;
+    const root = fs.realpathSync(path.join(a.dir, '.atf'));
+    const post = (u, b) => fetch(`http://127.0.0.1:${w.port}/api/${u}`, { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify(b) }).then((x) => x.json());
+    const closed = await post('action', { root, plan, action: 'close-plan', status: 'cancelled' });
+    assert.deepEqual([closed.ok, closed.disk.count, closed.disk.canGo], [true, 2, 1]);
+    assert.match(closed.message, /2 task directories still on this devpod: its page offers to remove 1 of them/);
+    const after = await (await fetch(`http://127.0.0.1:${w.port}/api/disk?${qs}`, { headers: H })).json();
+    assert.deepEqual(after.dirs.filter((x) => x.here).map((x) => [x.task, x.canGo]).sort(), [['T3', false], ['T4', true]]);
+    assert.deepEqual((await post('disk/remove', { root, plan, canGo: true })).dirs.map((x) => [x.task, x.removed]), [['T4', true]]);
+    assert.ok(!fs.existsSync(dir.T4) && fs.existsSync(dir.T3));
+    // reopened: the open tasks' directories removed at closing made again
+    const re = a.run(['plan', 'status', 'active']);
+    assert.deepEqual([re.restored.map((x) => x.task), re.failed], [['T4'], []]);
+    assert.ok(fs.existsSync(path.join(dir.T4, 'shop', 'README')), 'T4 back on its branch');
+    // the CLI says the same when it closes
+    fs.writeFileSync(path.join(dir.T3, 'shop', 'README'), 'shop');
+    const human = { ATF_ACTOR: 'human', ATF_ROLE: 'human' }; // closing: the human's
+    const c = a.run(['plan', 'status', 'completed'], human);
+    assert.deepEqual([c.disk.count, c.disk.canGo], [2, 2]);
+    a.run(['disk', 'remove', 'T4', '--yes']);
+    // reopened in atf-web: the same
+    const re2 = await post('action', { root, plan, action: 'reopen-plan' });
+    assert.match(re2.message, /reopened .*; task directories back: T4/);
+    assert.ok(fs.existsSync(dir.T4));
+    assert.match(execFileSync('node', [ATF, 'plan', 'status', 'completed'], { cwd: a.dir, env: { ...a.env, ...human } }).toString(), /2 task directories still here .*atf disk remove --can-go frees/);
+  } finally {
+    await w.close();
+    try {
+      call({ op: 'shutdown' });
+    } catch {}
+    process.env = saved;
+  }
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('a clone made behind ATF\'s back is taken in (found); atf-web lists the plan\'s own clones, hands one over, adds a repository', async () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const origin = (name) => {
+    const bare = path.join(remotes, `${name}.git`);
+    g(remotes, 'init', '-q', '--bare', '-b', 'main', bare);
+    const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+    g(seed, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(seed, 'README'), name);
+    g(seed, 'add', '.');
+    g(seed, 'commit', '-qm', 'seed');
+    g(seed, 'push', '-q', bare, 'main');
+    return bare;
+  };
+  const shop = origin('shop');
+  const mail = origin('mail');
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  const plan = fs.readFileSync(path.join(a.dir, '.atf', 'current'), 'utf8').trim();
+  // an agent clones the repository into the plan's folder itself, and works on a branch there
+  g(a.dir, 'clone', '-q', shop, 'shop-mine');
+  const mine = path.join(a.dir, 'shop-mine');
+  g(mine, 'checkout', '-qb', 'spike');
+  fs.writeFileSync(path.join(mine, 'spike.txt'), 'x');
+  g(mine, 'add', '.');
+  g(mine, 'commit', '-qm', 'spike');
+  // looking at the plan's repositories takes it in: registered by its URL, marked found
+  const l = a.run(['plan', 'repo', 'list']);
+  assert.deepEqual(l.taken.map((t) => [t.name, t.at]), [['shop', 'shop-mine']]);
+  assert.deepEqual([l.repos.length, l.found.length], [1, 0], 'the plan\'s now, not found again');
+  assert.equal(a.run(['plan', 'repo', 'list']).taken.length, 0, 'once');
+  const st = JSON.parse(fs.readFileSync(path.join(a.dir, '.atf', 'plans', plan, 'state.json'), 'utf8'));
+  assert.deepEqual(Object.values(st.repos).map((r) => [r.found, r.at]), [[true, 'shop-mine']]);
+  // atf-web
+  const sock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'atfw-')), 'sd.sock');
+  const saved = { ...process.env };
+  Object.assign(process.env, a.env, { ATF_SESSIOND_SOCKET: sock, ATF_SESSIONS_STATE_DIR: path.join(a.dir, 'sessions-state'), ATF_ACTOR: '', ATF_ROLE: '' });
+  delete process.env.HERDR_ENV;
+  const { startWebServer } = await import('../adapters/web/server.mjs');
+  const { call } = await import('../src/sessions.mjs');
+  const w = await startWebServer({ port: 0, token: 'tok', supervise: false, pollMs: 150 });
+  const H = { cookie: 'atf_token=tok' };
+  const root = fs.realpathSync(path.join(a.dir, '.atf'));
+  const qs = (x) => new URLSearchParams({ root, plan, ...x }).toString();
+  const post = (u, b) => fetch(`http://127.0.0.1:${w.port}/api/${u}`, { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ root, plan, ...b }) });
+  try {
+    const d = await (await fetch(`http://127.0.0.1:${w.port}/api/disk?${qs({})}`, { headers: H })).json();
+    assert.deepEqual(d.clones.map((c) => [c.at, c.name, c.found, c.size > 0]), [['shop-mine', 'shop', true, true]]);
+    // what handing it over would do, then done: its branch in the shared clone, a link in its place
+    const rep = await (await fetch(`http://127.0.0.1:${w.port}/api/handover?${qs({ at: 'shop-mine' })}`, { headers: H })).json();
+    assert.deepEqual([rep.ok, rep.blockers, rep.branches.map((b) => b.name).sort()], [true, [], ['main', 'spike']]);
+    assert.equal((await post('handover', { at: '../elsewhere' })).status, 404, 'only the plan\'s own clones');
+    const done = await (await post('handover', { at: 'shop-mine' })).json();
+    assert.equal(done.ok, true);
+    assert.ok(fs.lstatSync(mine).isSymbolicLink(), 'a link now');
+    const { sharedClone } = await import('../src/repos.mjs');
+    assert.ok(execFileSync('git', ['branch', '--list', 'spike'], { cwd: sharedClone(shop) }).toString().includes('spike'), 'its branch kept');
+    // Add: a repository by its URL, why with it
+    const add = await (await post('repos/add', { repo: mail, why: 'the reminder emails' })).json();
+    assert.deepEqual([add.ok, add.registered, add.repo.name], [true, true, 'mail']);
+    assert.ok(fs.existsSync(path.join(a.dir, 'mail', 'README')), 'its checkout linked into the plan\'s folder');
+    assert.match((await (await post('repos/add', { repo: path.join(a.dir, 'nothing') })).json()).message, /not a git repository|could not/);
+    const tm = a.run(['plan', 'repo', 'list']).repos.map((r) => [r.name, r.why]);
+    assert.deepEqual(tm.sort(), [['mail', 'the reminder emails'], ['shop', 'found: cloned into shop-mine/']]);
+  } finally {
+    await w.close();
+    try {
+      call({ op: 'shutdown' });
+    } catch {}
+    process.env = saved;
+  }
+  fs.rmSync(remotes, { recursive: true, force: true });
+});
+
+test('leaving a shared plan: what is yours settled first (given, redirected, or to nobody), then left, synced, removed here; joining again undoes it', async () => {
+  const a = sandbox(); // Lea
+  const b = sandbox(); // Greg
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  a.run(['add', 'Fees', '--for', 'greg@example.test']); // T1: Greg's
+  a.run(['add', 'Emails', '--for', 'greg@example.test']); // T2: Greg's
+  a.run(['question', 'ask', 'Which fee for students?', '--for', 'greg@example.test']); // Q1: for Greg
+  a.run(['plan', 'sync']);
+  const greg = path.join(b.dir, 'work', 'fees');
+  execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg], { cwd: b.dir, env: b.env });
+  const human = { ATF_ACTOR: 'human', ATF_ROLE: '' };
+  const G = (args, env = human) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: { ...b.env, ...env } }).toString());
+  const Gfail = (args, env = human) => {
+    try {
+      execFileSync('node', [ATF, ...args, '--json'], { cwd: greg, env: { ...b.env, ...env }, stdio: 'pipe' });
+    } catch (e) {
+      return JSON.parse(e.stdout.toString() || '{}');
+    }
+    assert.fail('should have failed');
+  };
+  fs.mkdirSync(path.join(greg, '.atf', 'plans', plan, 'scratch'), { recursive: true });
+  fs.writeFileSync(path.join(greg, '.atf', 'plans', plan, 'scratch', 'notes.txt'), 'mine');
+  // what it would do: his tasks and the question for him, to settle first
+  const dry = G(['plan', 'leave']);
+  assert.deepEqual([dry.dry, dry.theirs.tasks.map((t) => t.id), dry.theirs.questions.map((q) => q.id), dry.blockers], [true, ['T1', 'T2'], ['Q1'], []]);
+  assert.match(execFileSync('node', [ATF, 'plan', 'leave'], { cwd: greg, env: { ...b.env, ...human } }).toString(), /atf give T1 <person\|nobody>[\s\S]*atf question for Q1/);
+  // refused while something is not settled; his coordinator does not leave for him
+  assert.match(Gfail(['plan', 'leave', '--yes']).error, /first say who takes T1, T2, Q1/);
+  assert.match(Gfail(['plan', 'leave', '--yes'], { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator' }).error ?? '', /your person's own decision/);
+  // T1 to Lea, the rest to nobody
+  G(['give', 'T1', 'lead@example.test']);
+  const left = G(['plan', 'leave', '--yes', '--to-nobody']);
+  assert.deepEqual([left.settled.tasks, left.settled.questions], [{ T2: null }, { Q1: null }]);
+  assert.ok(!fs.existsSync(path.join(greg, '.atf', 'plans', plan)), 'nothing of it here');
+  assert.equal(fs.readFileSync(path.join(left.keptScratch, 'notes.txt'), 'utf8'), 'mine', 'his scratch kept aside');
+  // Lea sees it
+  a.run(['plan', 'sync']);
+  const { loadPlan } = await import('../src/store.mjs');
+  let st = loadPlan(rootA, plan);
+  assert.deepEqual([st.tasks.T1.holder, st.tasks.T2.holder, st.fquestions.Q1.for, Object.keys(st.left)], ['lead@example.test', null, null, ['greg@example.test']]);
+  assert.ok((await import('../src/store.mjs')).readEvents(rootA, plan).some((e) => e.type === 'plan.left' && e.data.message === 'greg@example.test left the plan'));
+  // joining again undoes it
+  const j = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', `dir:${remoteDir}`, '--dir', greg, '--json'], { cwd: b.dir, env: b.env }).toString());
+  assert.equal(j.back, true);
+  G(['plan', 'sync']);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(loadPlan(rootA, plan).left, {});
+  // a plan of your own is closed, not left
+  a.run(['plan', 'new', 'Solo']);
+  assert.match(a.runFail(['plan', 'leave']).error, /not shared: a plan of your own is closed, not left/);
+  fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('putting a plan away: its task directories go, a shared plan\'s documents too; read-only meanwhile, its log kept to look at; continue syncs it; refused while something would be lost', async () => {
+  const g = (cwd, ...args) => execFileSync('git', ['-c', 'user.email=l@x', '-c', 'user.name=l', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+  const remotes = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-origins-'));
+  const shop = path.join(remotes, 'shop.git');
+  g(remotes, 'init', '-q', '--bare', '-b', 'main', shop);
+  const seed = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-seed-'));
+  g(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'README'), 'shop');
+  fs.writeFileSync(path.join(seed, '.gitignore'), '.env\nnode_modules/\n');
+  g(seed, 'add', '.');
+  g(seed, 'commit', '-qm', 'seed');
+  g(seed, 'push', '-q', shop, 'main');
+  const a = sandbox();
+  a.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-'));
+  const root = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  a.run(['plan', 'share', '--to', `dir:${remoteDir}`]);
+  a.run(['plan', 'repo', 'add', shop]);
+  a.run(['add', 'Fees']);
+  a.run(['add', 'Emails']);
+  const d1 = a.run(['workspace', 'T1', '--repo', path.join(a.dir, 'shop')]).dir;
+  const d2 = a.run(['workspace', 'T2', '--repo', path.join(a.dir, 'shop')]).dir;
+  const t2 = path.join(d2, 'shop');
+  fs.writeFileSync(path.join(t2, 'emails.txt'), 'x');
+  g(t2, 'add', '.');
+  g(t2, 'commit', '-qm', 'emails'); // T2 open, its work committed
+  fs.writeFileSync(path.join(t2, '.env'), 'K=1'); // ignored, not built: set aside, back on continue
+  fs.mkdirSync(path.join(t2, 'node_modules'));
+  fs.writeFileSync(path.join(t2, 'node_modules', 'x'), 'built'); // built: just goes
+  fs.writeFileSync(path.join(d1, 'NOTES.md'), 'notes'); // beside the repositories: set aside too
+  const pd = path.join(root, 'plans', plan);
+  fs.writeFileSync(path.join(pd, 'docs', 'notes.md'), '# notes'); // a document, synced on the way
+  fs.mkdirSync(path.join(pd, 'scratch'), { recursive: true });
+  fs.writeFileSync(path.join(pd, 'scratch', 'data.csv'), '1,2'); // only this devpod has it
+  // something that would be lost holds it: changes not committed in T1's checkout
+  fs.writeFileSync(path.join(d1, 'shop', 'README'), 'half');
+  const held = a.runFail(['plan', 'away', '--yes']);
+  assert.match(held.blockers.join(), /T1 \(T1-fees\): shop: changes not committed/);
+  assert.ok(fs.existsSync(d1) && fs.existsSync(path.join(pd, 'events.jsonl')), 'nothing done');
+  g(path.join(d1, 'shop'), 'checkout', '--', 'README');
+  // what it would do, then done
+  const dry = a.run(['plan', 'away']);
+  assert.deepEqual([dry.dry, dry.shared, dry.blockers, dry.dirs.map((x) => x.task).sort()], [true, true, [], ['T1', 'T2']]);
+  assert.ok(dry.copy > 0 && dry.scratch > 0);
+  const done = a.run(['plan', 'away', '--yes']);
+  assert.equal(done.done, true);
+  assert.ok(!fs.existsSync(d1) && !fs.existsSync(d2), 'open tasks\' directories too');
+  assert.ok(!fs.existsSync(path.join(pd, 'docs')) && fs.existsSync(path.join(pd, 'away.json')), 'its documents gone');
+  assert.equal(fs.readFileSync(path.join(pd, 'scratch', 'data.csv'), 'utf8'), '1,2', 'scratch: only this devpod has it');
+  // looked at while put away, as it was; not changed
+  assert.deepEqual(Object.keys(a.run(['plan', 'show']).tasks), ['T1', 'T2']);
+  assert.match(a.runFail(['add', 'More']).error ?? '', /put away on this devpod: read-only until you continue it/);
+  // meanwhile another devpod adds a task (pushed to the remote directly, as its sync would)
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  const rem = dirRemote({ kind: 'dir', path: remoteDir });
+  const last = (await rem.pull(plan, 0)).at(-1);
+  await rem.push(plan, [{ seq: last.seq + 1, ts: new Date().toISOString(), type: 'task.created', task: 'T3', actor: { id: 'greg', role: 'coordinator', person: 'greg@example.test' }, data: { title: 'Reports' } }], last.seq);
+  const list = a.run(['plan', 'list']);
+  assert.equal(list.find((p) => p.id === plan).away.shared, true, 'listed as put away');
+  assert.match(execFileSync('node', [ATF, 'plan', 'list'], { cwd: a.dir, env: a.env }).toString(), /put away .* atf plan continue/);
+  // continue: synced (what others did meanwhile), the documents with it; the open tasks' directories made again
+  const c = a.run(['plan', 'continue', plan]);
+  assert.ok(c.events > 0);
+  assert.deepEqual([c.restored.map((x) => x.task).sort(), c.failed], [['T1', 'T2'], []]);
+  assert.ok(fs.existsSync(path.join(d1, 'shop', 'README')), 'T1\'s directory back');
+  assert.ok(!fs.existsSync(path.join(pd, 'away.json')));
+  assert.deepEqual(Object.keys(a.run(['plan', 'show']).tasks), ['T1', 'T2', 'T3'], 'Greg\'s task came');
+  a.run(['add', 'More']); // writable again
+  assert.equal(fs.readFileSync(path.join(pd, 'docs', 'notes.md'), 'utf8'), '# notes');
+  assert.equal(fs.readFileSync(path.join(t2, 'emails.txt'), 'utf8'), 'x', 'T2\'s directory back, its work on its branch');
+  assert.deepEqual(Object.fromEntries(c.restored.map((x) => [x.task, x.files])), { T1: ['NOTES.md'], T2: [path.join('shop', '.env')] });
+  assert.equal(fs.readFileSync(path.join(t2, '.env'), 'utf8'), 'K=1', 'the .env back');
+  assert.equal(fs.readFileSync(path.join(d1, 'NOTES.md'), 'utf8'), 'notes');
+  assert.ok(!fs.existsSync(path.join(t2, 'node_modules')), 'build output not');
+  assert.ok(!fs.existsSync(path.join(a.dir, '.atf', 'kept', 'T2-emails')), 'nothing left kept');
+  // never over a file that is there: left kept, said
+  const { restoreKept } = await import('../src/workspace.mjs');
+  fs.mkdirSync(path.join(a.dir, '.atf', 'kept', 'T2-emails', 'shop'), { recursive: true });
+  fs.writeFileSync(path.join(a.dir, '.atf', 'kept', 'T2-emails', 'shop', '.env'), 'OLD');
+  assert.deepEqual(restoreKept(d2, a.dir), { back: [], left: [path.join('shop', '.env')] });
+  assert.equal(fs.readFileSync(path.join(t2, '.env'), 'utf8'), 'K=1');
+  // a solo plan: its folder stays, only its task directories go
+  a.run(['plan', 'new', 'Solo']);
+  const solo = fs.readFileSync(path.join(root, 'current'), 'utf8').trim();
+  a.run(['add', 'Thing']);
+  const d3 = a.run(['workspace', 'T1', '--repo', path.join(a.dir, 'shop')]).dir;
+  const s = a.run(['plan', 'away', '--yes']);
+  assert.equal(s.shared, false);
+  assert.ok(!fs.existsSync(d3));
+  assert.ok(fs.existsSync(path.join(root, 'plans', solo, 'events.jsonl')), 'the log stays');
+  assert.equal(a.run(['plan', 'list']).find((p) => p.id === solo).away.shared, false);
+  assert.deepEqual(a.run(['plan', 'continue', solo]).restored.map((x) => x.task), ['T1']);
+  assert.ok(fs.existsSync(d3), 'the solo plan\'s directory back');
+  assert.equal(a.run(['plan', 'list']).find((p) => p.id === solo).away, null);
   fs.rmSync(remotes, { recursive: true, force: true });
 });
 
@@ -5001,6 +5871,7 @@ test('snapshots: a task with a directory covers only its repositories, others sk
   const rootB = path.join(b.dir, '.atf');
   fs.mkdirSync(path.join(rootB, 'plans', plan), { recursive: true });
   fs.copyFileSync(path.join(root, 'plans', plan, 'events.jsonl'), path.join(rootB, 'plans', plan, 'events.jsonl'));
+  b.env.ATF_REPOS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-repos-greg-')); // his devpod's shared clones
   // not cloned here: he still sees where the work was
   assert.deepEqual(b.run(['plan', 'show', '--plan', plan]).repositories.map((r) => [r.name, r.here]), [['payment-service', false]]);
   assert.match(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan], { cwd: b.dir, env: b.env }).toString(), /repositories:[\s\S]*payment-service.*not on this devpod/);
@@ -5751,6 +6622,28 @@ test('Files (adapters/web/workspaces/files): panes, each with its tabs; split, c
   // a new id never repeats a kept one
   const again = Px.split(back, back.focus, 'right');
   assert.ok(!Px.paneIds(K.root).includes(again));
+  // dragging a file: into another pane's tabs (before one), out of its own (its last: the pane goes)
+  const M = Px.freshLayout(['a', 'b']);
+  const q2 = Px.split(M, 'p1', 'right', 'c');
+  assert.deepEqual(M.panes[q2], { tabs: ['c'], tab: 'c' });
+  assert.equal(Px.moveTab(M, 'a', 'p1', q2, 'tabs', 'c'), q2);
+  assert.deepEqual([M.panes.p1, M.panes[q2], M.focus], [{ tabs: ['b'], tab: 'b' }, { tabs: ['a', 'c'], tab: 'a' }, q2]);
+  // among its own tabs: reordered
+  assert.equal(Px.moveTab(M, 'c', q2, q2, 'tabs', 'a'), q2);
+  assert.deepEqual(M.panes[q2].tabs, ['c', 'a']);
+  // onto an edge: a new pane on that side (left: before it), the file in it
+  const q3 = Px.moveTab(M, 'b', 'p1', q2, 'left');
+  assert.deepEqual([Px.paneIds(M.root), M.panes[q3]], [[q3, q2], { tabs: ['b'], tab: 'b' }], 'p1 lost its last tab: gone');
+  // up: above
+  const q4 = Px.moveTab(M, 'a', q2, q2, 'up');
+  assert.deepEqual([Px.paneIds(M.root), M.panes[q2].tabs, M.panes[q4].tabs], [[q3, q4, q2], ['c'], ['a']]);
+  // its own pane's edge with its only file: nothing changes
+  assert.equal(Px.moveTab(M, 'c', q2, q2, 'right'), q2);
+  assert.deepEqual(Px.paneIds(M.root), [q3, q4, q2]);
+  // from the tree (no pane): opened there, nothing leaves
+  assert.equal(Px.moveTab(M, 'd', null, q3, 'tabs'), q3);
+  assert.deepEqual(M.panes[q3].tabs, ['b', 'd']);
+  assert.equal(Px.moveTab(M, 'zz', q2, q3, 'tabs'), null, 'a file not in the pane it comes from');
 });
 
 test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and panes; the prefix key', async () => {
@@ -5859,4 +6752,211 @@ test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and pa
   assert.ok(keyMatches({ key: '∫', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false }, k), 'by the physical key too');
   assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: true, altKey: false, metaKey: false, shiftKey: true }, k));
   assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: false, altKey: false, metaKey: true, shiftKey: false }, k));
+});
+
+test('Plans workspace: the index row, the plan as the workspace reads it, outcomes, marks', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const n = (seq, kind, message, actor = 'lead') => ({ seq, ts: `2026-12-12T10:00:${String(seq).padStart(2, '0')}Z`, actor, kind, message });
+  const st = {
+    id: 'p1', title: 'Checkout', goal: 'One page', description: 'brief', status: 'active', status_message: null, coordinator: 'lead', last_seq: 30,
+    created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-12T10:00:30Z', total: 3, progress: 1 / 3,
+    counts: { todo: 1, in_progress: 1, blocked: 0, review: 0, done: 1, failed: 0, cancelled: 0 },
+    docs: ['.atf/plans/p1/docs/design.md'], order: ['T1', 'T1.1', 'T2'],
+    notes: [n(2, 'decision', 'one page'), n(3, 'seen', 'x'), n(20, 'checkpoint', 'half way')],
+    checkpoint: n(20, 'checkpoint', 'half way'),
+    tasks: {
+      T1: { title: 'API', status: 'in_progress', rollup_status: 'in_progress', children: ['T1.1'], depth: 0, notes: [], history: [], artifacts: [], steps: [] },
+      'T1.1': {
+        title: 'Cart', status: 'done', parent: 'T1', children: [], depth: 1, deps: [], steps: [{ n: 1, title: 'a', status: 'done', ts: 'x' }],
+        notes: [n(5, 'decision', 'no cache', 'backend'), n(6, 'checkpoint', 'nearly', 'backend')],
+        history: [{ seq: 4, ts: 't', type: 'status', from: 'todo', to: 'in_progress' }, { seq: 7, ts: 't', type: 'step' }, { seq: 8, ts: 't', type: 'status', from: 'in_progress', to: 'done', message: 'GET /checkout works' }],
+        artifacts: [{ seq: 9, kind: 'commit', ref: 'a41c9e2' }, { seq: 10, kind: 'maven', ref: '/x.log', cmd: 'mvn' }, { seq: 11, kind: 'log', ref: '/y', live: true }],
+      },
+      T2: { title: 'Page', status: 'blocked', blocked_for: 'human', children: [], depth: 0, deps: ['T1.1'], notes: [n(25, 'checkpoint', 'so far', 'frontend')], history: [{ seq: 26, ts: 't', type: 'status', from: 'in_progress', to: 'blocked', message: 'which layout?' }], artifacts: [] },
+    },
+  };
+  const row = P.indexRow(st, { root: '/r/.atf', project: 'shop', forYou: 2 });
+  assert.equal(row.key, '/r/.atf#p1');
+  assert.deepEqual([row.open, row.done, row.working, row.total, row.forYou, row.seq], [true, 1, 1, 3, 2, 30]);
+  assert.equal(P.indexRow({ ...st, status: 'completed' }, { root: '/r', project: 'shop' }).open, false, 'completed: closed');
+  const away = P.indexRow(st, { root: '/r', project: 'shop', forYou: 2, forYouNamed: 1, away: { at: '2026-12-12T10:00:00Z', freed: 10, dirs: [] } });
+  assert.deepEqual([away.open, away.away, away.forYouNamed], [false, { at: '2026-12-12T10:00:00Z', freed: 10 }, 1], 'put away: with the closed ones; what a muted plan counts');
+
+  const d = P.docPlan(st);
+  assert.deepEqual(d.notes.map((x) => x.kind), ['decision', 'checkpoint'], 'seen notes are not the plan’s');
+  assert.deepEqual(d.tasks['T1.1'].artifacts.map((a) => a.ref), ['a41c9e2'], 'runs and live logs are the live views’');
+  assert.deepEqual(d.tasks['T1.1'].history.map((h) => h.to), ['in_progress', 'done'], 'status changes only');
+  assert.equal(d.tasks.T1.rollup, 'in_progress');
+  assert.equal(d.docs[0], '.atf/plans/p1/docs/design.md');
+  assert.equal(d.shared, false, 'a private plan');
+  assert.equal(row.shared, false);
+  const sh = P.docPlan({ ...st, shared: { ts: 't' }, notes: [{ ...n(2, 'decision', 'one page'), person: 'lea@x.io' }], tasks: { ...st.tasks, T2: { ...st.tasks.T2, holder: 'lea@x.io', blocked_person: 'lea@x.io' } } });
+  assert.equal(sh.shared, true);
+  assert.deepEqual([sh.tasks.T2.holder, sh.tasks.T2.blocked_person, sh.tasks.T1.holder], ['lea@x.io', 'lea@x.io', null], 'who holds it, whose `human` its question is');
+  assert.equal(sh.notes[0].person, 'lea@x.io', 'whose agent wrote it');
+  assert.equal(P.timeline(sh).find((e) => e.kind === 'decision' && !e.task).person, 'lea@x.io', 'the timeline names it too');
+
+  assert.deepEqual(P.outcome(d.tasks['T1.1']), { kind: 'done', message: 'GET /checkout works', ts: 't' }, 'an ended task: its last word, not an earlier checkpoint');
+  assert.equal(P.outcome(d.tasks.T2).kind, 'blocked', 'a waiting task: its question');
+  assert.equal(P.outcome(d.tasks.T2).message, 'which layout?');
+  assert.equal(P.outcome({ status: 'in_progress', history: [], notes: [n(1, 'checkpoint', 'so far')] }).kind, 'checkpoint', 'at work: where it stands');
+  assert.equal(P.outcome(d.tasks.T1), null);
+
+  const ch = P.changedSince(d, 9);
+  assert.deepEqual([...ch.tasks].sort(), ['T2'], 'only what has news after seq 9 (T1.1’s commit at 9 was seen)');
+  assert.deepEqual([...ch.notes].sort((a, b) => a - b), [20, 25]);
+  assert.equal(P.changedSince(d, null).tasks.size, 0, 'never read: nothing marked');
+
+  const rows = [
+    { key: 'a', title: 'Beta', project: 'x', goal: '', id: 'a', open: true, progress: 0.5, updated_at: '2026-01-02', forYou: 0 },
+    { key: 'b', title: 'alpha', project: 'y', goal: 'search speed', id: 'b', open: false, progress: 1, updated_at: '2026-01-03', forYou: 0 },
+    { key: 'c', title: 'Gamma', project: 'x', goal: '', id: 'c', open: true, progress: 0.5, updated_at: '2026-01-01', forYou: 3 },
+  ];
+  assert.deepEqual(P.filterRows(rows).map((r) => r.key), ['a', 'c'], 'open by default');
+  assert.deepEqual(P.filterRows(rows, '', 'closed').map((r) => r.key), ['b']);
+  assert.deepEqual(P.filterRows(rows, 'SEARCH spe', 'all').map((r) => r.key), ['b'], 'every word, in the goal too, any case');
+  assert.deepEqual(P.sortRows(rows, 'activity').map((r) => r.key), ['b', 'a', 'c']);
+  assert.deepEqual(P.sortRows(rows, 'title', false).map((r) => r.key), ['b', 'a', 'c'], 'A to Z, case ignored');
+  assert.deepEqual(P.sortRows(rows, 'progress').map((r) => r.key), ['b', 'a', 'c'], 'ties keep their order');
+  assert.deepEqual(P.sortRows(rows, 'you').map((r) => r.key)[0], 'c');
+  // nothing moves on its own: a plan that changes keeps its place, a new one comes last, a gone one goes
+  const later = [{ ...rows[2], updated_at: '2026-02-01' }, rows[0], { key: 'd', title: 'Delta', project: 'x', goal: '', id: 'd', open: true, progress: 0, updated_at: '2026-01-05', forYou: 0 }];
+  assert.deepEqual(P.keepOrder(['b', 'a', 'c'], later, 'activity', true), ['a', 'c', 'd']);
+});
+
+test('Plans workspace: a part’s stats, the state filter, the timeline and the plan’s search', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const T = (id, o) => ({ id, title: id, description: '', acceptance: [], children: [], parent: null, deps: [], notes: [], history: [], artifacts: [], ...o });
+  const doc = {
+    notes: [{ seq: 2, ts: '2026-12-01T09:00:00Z', actor: 'lead', kind: 'decision', message: 'Kafka for events' }],
+    order: ['T1', 'T1.1', 'T1.2', 'T1.3', 'T2'],
+    tasks: {
+      T1: T('T1', { title: 'Data stores', children: ['T1.1', 'T1.2', 'T1.3'], status: 'in_progress' }),
+      'T1.1': T('T1.1', { title: 'Session store to Redis', parent: 'T1', status: 'done', description: 'Memcached goes',
+        history: [{ seq: 3, ts: '2026-12-02T10:00:00Z', actor: 'dba', from: 'todo', to: 'in_progress', message: null }, { seq: 6, ts: '2026-12-03T10:00:00Z', actor: 'dba', from: 'in_progress', to: 'done', message: 'Sessions in Redis 7' }],
+        artifacts: [{ seq: 5, ts: '2026-12-03T09:00:00Z', actor: 'dba', kind: 'commit', ref: 'c4e19a0', description: 'sessions moved' }] }),
+      'T1.2': T('T1.2', { title: 'Backups', parent: 'T1', status: 'review', reviewer: 'human', history: [{ seq: 7, ts: '2026-12-04T10:00:00Z', actor: 'dba', from: 'in_progress', to: 'review', message: 'runbook ready' }] }),
+      'T1.3': T('T1.3', { title: 'MySQL leftovers', parent: 'T1', status: 'cancelled' }),
+      T2: T('T2', { title: 'Payments', status: 'blocked', blocked_for: 'human', notes: [{ seq: 8, ts: '2026-12-05T10:00:00Z', actor: 'pay', kind: 'question', message: 'which IPs?' }] }),
+    },
+  };
+  assert.deepEqual(P.partStats(doc, 'T1'), { total: 2, done: 1, working: 0, waiting: 1, forYou: 1, failed: 0 }, 'its leaves, cancelled ones not counted');
+  assert.equal(P.partStats(doc, 'T2').forYou, 1, 'a leaf is its own part');
+  assert.deepEqual([...P.keepTasks(doc, 'all')].sort(), ['T1', 'T1.1', 'T1.2', 'T1.3', 'T2']);
+  assert.deepEqual([...P.keepTasks(doc, 'left')].sort(), ['T1', 'T1.2', 'T2'], 'what is not done, with the parts above it');
+  assert.deepEqual([...P.keepTasks(doc, 'done')].sort(), ['T1', 'T1.1']);
+  assert.deepEqual([...P.keepTasks(doc, 'waiting')].sort(), ['T1', 'T1.2', 'T2']);
+  assert.deepEqual([...P.keepTasks(doc, 'working')], [], 'nothing at work: nothing, not its parts either');
+  assert.deepEqual([...P.keepTasks({ ...doc, tasks: { ...doc.tasks, 'T1.3': { ...doc.tasks['T1.3'], status: 'in_progress' } } }, 'working')].sort(), ['T1', 'T1.3']);
+
+  // a shared plan: whose a question or review is, who holds what
+  const me = 'greg@x.io';
+  const team = { ...doc, shared: true, tasks: { ...doc.tasks,
+    T1: { ...doc.tasks.T1, holder: me },
+    'T1.1': { ...doc.tasks['T1.1'], holder: me },
+    'T1.2': { ...doc.tasks['T1.2'], holder: 'lea@x.io', reviewer_person: 'lea@x.io' },
+    T2: { ...doc.tasks.T2, holder: null, blocked_person: me },
+  } };
+  assert.equal(P.waitsForMe(team.tasks['T1.2'], me), false, 'another person\'s `human`: theirs, not yours');
+  assert.equal(P.waitsForMe(team.tasks['T1.2'], 'lea@x.io'), true);
+  assert.equal(P.waitsForMe(team.tasks.T2, me), true);
+  assert.equal(P.waitsForMe(team.tasks['T1.2']), true, 'nobody known: as before');
+  assert.equal(P.waitsForMe({ status: 'review', reviewer: me }, me), true, 'for your email');
+  assert.equal(P.partStats(team, 'T1', me).forYou, 0, 'Lea\'s review is not yours');
+  assert.equal(P.partStats(team, 'T1', 'lea@x.io').forYou, 1);
+  assert.deepEqual([...P.keepTasks(team, 'mine', me)].sort(), ['T1', 'T1.1'], 'what you hold, with the parts above');
+  assert.deepEqual([...P.keepTasks(team, 'mine', null)], [], 'nobody known: nothing is yours');
+  assert.deepEqual([...P.keepTasks(team, 'nobody', me)].sort(), ['T2'], 'not held and not ended: open to take (cancelled T1.3 is not)');
+
+  // the Team section: open plan questions, conflicts, your tasks taken over; yours first
+  const tq = { ...team,
+    questions: [
+      { id: 'Q1', seq: 20, ts: '2026-12-06T10:00:00Z', actor: 'w1', person: 'lea@x.io', message: 'fee cap?', for: null, status: 'open', answer: null },
+      { id: 'Q2', seq: 21, ts: '2026-12-07T10:00:00Z', actor: 'w2', person: 'lea@x.io', message: 'which bank?', for: me, status: 'open', answer: null },
+      { id: 'Q3', seq: 22, ts: '2026-12-07T11:00:00Z', actor: 'w2', person: 'lea@x.io', message: 'old fees?', for: 'lea@x.io', status: 'answered', answer: { seq: 23, ts: '2026-12-08T10:00:00Z', actor: 'human', person: 'lea@x.io', message: 'dropped in 2024' } },
+    ],
+    conflicts: [{ id: 'C1', item: 'T2', persons: ['lea@x.io', me], what: null, seq: 24, ts: '2026-12-08T11:00:00Z', actor: 'sync', status: 'open' }, { id: 'C2', item: 'T1', persons: [me], seq: 25, ts: 't', status: 'resolved' }],
+    tasks: { ...team.tasks, 'T1.1': { ...team.tasks['T1.1'], taken: { from: me, by: 'lea@x.io', ts: '2026-12-09T10:00:00Z' } } },
+  };
+  const ti = P.teamItems(tq, me);
+  assert.deepEqual(ti.map((x) => [x.kind, x.id, x.mine]), [['taken', 'T1.1', true], ['conflict', 'C1', true], ['question', 'Q2', true], ['question', 'Q1', false]], 'open ones only; yours first, newest first');
+  assert.equal(ti.find((x) => x.id === 'C1').task, 'T2');
+  assert.equal(P.teamItems({ ...tq, conflicts: [{ ...tq.conflicts[0], said: conflictSaid(tq.conflicts[0]) }] }, me).find((x) => x.id === 'C1').text, `T2 was changed by lea and ${me.split('@')[0]} at the same time (out of sync): check it is as it should be`, 'a conflict reads as Needs you says it');
+  assert.deepEqual(P.teamItems(tq, 'lea@x.io').map((x) => [x.id, x.mine]), [['C1', true], ['Q2', false], ['Q1', false]], 'Greg\'s question and Greg\'s taken task are not Lea\'s');
+  assert.equal(P.teamItems({ ...tq, questions: [{ ...tq.questions[0], for: 'human', person: me }], conflicts: [], tasks: team.tasks }, me)[0].mine, true, '`human`: the asker\'s person');
+  const tl2 = P.timeline(tq);
+  const team3 = (e) => /^(Q3|C1):/.test(e.text ?? '');
+  assert.deepEqual(tl2.filter(team3).map((e) => [e.kind, e.text, e.task]), [['conflict', 'C1: changed at once, out of sync', 'T2'], ['answered', 'Q3: dropped in 2024', null], ['question', 'Q3: old fees?', null]], 'plan questions asked and answered, conflicts (on their task), in the timeline');
+
+  const tl = P.timeline(doc);
+  assert.deepEqual(tl.map((e) => [e.task, e.kind]), [['T2', 'question'], ['T1.2', 'review'], ['T1.1', 'done'], ['T1.1', 'commit'], ['T1.1', 'started'], [null, 'decision']], 'newest first; started, ended, notes, commits');
+  assert.equal(tl.find((e) => e.kind === 'commit').ref, 'c4e19a0');
+
+  // the plan's full-text search: what a file of its folder is, a run's file, the terms
+  assert.deepEqual(['events.jsonl', 'docs/a/b.md', 'files/ab12', 'scratch/x.txt', 'live/runs/T1.2-1796312154165-tests.log', 'live/runs/T1-1-maven.baseline.json', 'state.json', 'live/dba.json'].map(P.sourceOf), ['log', 'docs', 'written', 'scratch', 'runs', null, null, null]);
+  assert.deepEqual(P.runOf('T4.3-1796312154165-tests.log'), { task: 'T4.3', ts: new Date(1796312154165).toISOString(), kind: 'tests' });
+  assert.equal(P.runOf('notes.log'), null);
+  assert.deepEqual(P.terms('Redis  "Session   STORE" redis "'), ['redis', 'session store'], 'words and "phrases", any case, once');
+  assert.deepEqual(P.wordsOf(['redis', 'session store']), ['redis', 'session', 'store']);
+  // a file: every term in its text or its name, anywhere in it; its lines with a word
+  const md = '# Cut-over runbook\n\n## Before\nLower the DNS TTL.\n\nCheck the session\nstore keys.\n';
+  assert.ok(P.fileMatches(md, 'runbook.md', P.terms('runbook dns')), 'words far apart: still the file');
+  assert.ok(P.fileMatches(md, 'docs/runbook.md', P.terms('runbook ttl')));
+  assert.ok(P.fileMatches(md, 'x.md', P.terms('"session store"')), 'a phrase across a line break');
+  assert.ok(!P.fileMatches(md, 'x.md', P.terms('dns kafka')), 'every term');
+  assert.deepEqual(P.lineHits(md, P.terms('runbook dns')), { lines: [{ line: 1, text: '# Cut-over runbook' }, { line: 4, text: 'Lower the DNS TTL.' }], total: 2 });
+  assert.deepEqual(P.lineHits(md, P.terms('"session store"'), { max: 1 }), { lines: [{ line: 6, text: 'Check the session' }], total: 2 }, 'a phrase’s words line by line; at most max, all counted');
+  const long = P.lineHits(`${'x '.repeat(200)}needle ${'y '.repeat(200)}`, ['needle'], { width: 40 }).lines[0].text;
+  assert.ok(long.startsWith('…') && long.endsWith('…') && long.includes('needle') && long.length <= 42, 'a long line cut around the word');
+  // the log: every event, newest first; its data's words (any depth), its task and writer, not its type
+  const ev = (seq, type, task, actor, data) => JSON.stringify({ seq, ts: `2026-12-0${seq}T10:00:00Z`, type, task, actor: { id: actor }, data });
+  const log = [ev(1, 'task.created', 'T1', 'lead', { title: 'Session store to Redis', acceptance: ['no shopper logged out'] }), ev(2, 'task.note', 'T1', 'dba', { message: 'Redis\ncluster mode', kind: 'decision' }), 'not json', ev(3, 'task.status', 'T2', 'pay', { to: 'done', message: 'IPs listed' }), ''].join('\n');
+  assert.deepEqual(P.logHits(log, P.terms('redis')).events.map((e) => [e.seq, e.type, e.task, e.actor, e.text]), [[2, 'task.note', 'T1', 'dba', 'Redis cluster mode'], [1, 'task.created', 'T1', 'lead', 'Session store to Redis']]);
+  assert.deepEqual(P.logHits(log, P.terms('logged out shopper')).events.map((e) => e.seq), [1], 'in a list in its data');
+  assert.deepEqual(P.logHits(log, P.terms('dba cluster')).events.map((e) => e.seq), [2], 'who wrote it');
+  assert.deepEqual(P.logHits(log, P.terms('T2')).events.map((e) => e.seq), [3], 'its task');
+  assert.equal(P.logHits(log, P.terms('task')).total, 0, 'not its type');
+  assert.deepEqual(P.logHits(log, P.terms('"redis cluster"')).events.map((e) => e.seq), [2], 'a phrase over the words, not the JSON (a line break escaped there)');
+  assert.deepEqual(P.logHits(log, P.terms('redis'), { max: 1 }), { events: [P.logHits(log, P.terms('redis')).events[0]], total: 2 });
+  assert.deepEqual(P.logHits(log, []), { events: [], total: 0 });
+});
+
+test('Plans workspace: the Lanes, where the time went', async () => {
+  const P = await import('../adapters/web/workspaces/plans/plan.mjs');
+  const H = 3600e3;
+  const T = (h) => new Date(Date.UTC(2026, 11, 1) + h * H).toISOString();
+  const task = (id, x) => ({ id, title: id, status: 'todo', parent: null, children: [], depth: 0, reviewer: null, history: [], activity: [], moves: [], created_at: T(0), ...x });
+  const st = (seq, h, from, to, more = {}) => ({ seq, ts: T(h), actor: 'w', from, to, message: null, ...more });
+  const doc = {
+    status: 'active', created_at: T(0), updated_at: T(9), order: ['P', 'A', 'B', 'C'],
+    tasks: {
+      P: task('P', { children: ['A', 'B'] }),
+      // A: waits 1 h, works 1-3 (nothing written 1-2.5: quiet 1.5 h), blocked on you 3-5, works 5-6, in review by you 6-8, done
+      A: task('A', { parent: 'P', depth: 1, reviewer: 'human', history: [st(1, 1, 'todo', 'in_progress'), st(2, 3, 'in_progress', 'blocked', { blocked: 'human' }), st(3, 5, 'blocked', 'in_progress'), st(4, 6, 'in_progress', 'review'), st(5, 8, 'review', 'done')], activity: [T(2.5), T(5.5)], moves: [{ ts: T(0), type: 'assigned', to: 'w' }, { ts: T(4), type: 'held', to: 'greg@x.io', from: 'lea@x.io' }] }),
+      // B: still at work since 2, nothing written: quiet until now (10)
+      B: task('B', { parent: 'P', depth: 1, history: [st(6, 2, 'todo', 'in_progress')] }),
+      // C: never started
+      C: task('C', { created_at: T(4) }),
+    },
+  };
+  const L = P.lanes(doc, Date.parse(T(10)));
+  const A = L.rows.A;
+  assert.deepEqual(A.segs.map((g) => [g.state, g.who, (g.to - g.from) / H]), [['waiting', null, 1], ['working', null, 2], ['blocked', 'human', 2], ['working', null, 1], ['review', 'human', 2]]);
+  assert.deepEqual(A.end && [A.end.state, (A.end.at - A.from) / H], ['done', 8], 'ends where it was done');
+  assert.deepEqual(A.quiet.map((q) => [(q.from - A.from) / H, (q.to - q.from) / H]), [[1, 1.5]], 'quiet: at work, nothing written for more than 30 min');
+  assert.deepEqual({ w: A.stats.working / H, b: A.stats.blocked / H, r: A.stats.review / H, wait: A.stats.waiting / H, lead: A.stats.lead / H, cycle: A.stats.cycle / H }, { w: 3, b: 2, r: 2, wait: 1, lead: 8, cycle: 7 });
+  assert.deepEqual(A.moves.map((m) => m.type), ['held'], 'changes of hands, not its first assignee');
+  const B = L.rows.B;
+  assert.ok(B.segs.at(-1).open && B.quiet.at(-1).open && (B.quiet.at(-1).to - B.quiet.at(-1).from) / H === 8, 'still at work: open to now, quiet to now');
+  assert.equal(L.rows.C.stats.started, false);
+  assert.equal(L.rows.C.stats.waiting / H, 6, 'not started: waiting until now');
+  assert.deepEqual([L.rows.P.group, (L.rows.P.to - L.rows.P.from) / H], [true, 10], 'a part spans its tasks');
+  assert.deepEqual(L.top.working.map((x) => [x.id, x.ms / H]), [['B', 8], ['A', 3]], 'longest at work first');
+  assert.deepEqual(L.top.waiting.map((x) => x.id), ['C', 'B', 'A']);
+  assert.equal(L.totals['blocked-human'] / H, 2);
+  assert.equal(L.totals['review-human'] / H, 2);
+  // a closed plan ends when it was last written to, not now
+  assert.equal(P.lanes({ ...doc, status: 'completed' }, Date.parse(T(50))).end, Date.parse(T(9)));
+  assert.equal(P.span(3 * H + 5 * 60e3), '3 h 05');
+  assert.equal(P.span(50 * H), '2 d 2 h');
 });

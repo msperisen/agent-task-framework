@@ -63,8 +63,12 @@ const S = {
   taskFold: store.get('taskFold', {}), // a task with parts folded or unfolded by you: {"<plan key>#T3": 'folded' | 'open'} (this browser)
   doneOpen: new Set(), // runs of finished tasks unfolded ("<plan key>#<first id>"), until a reload
   hidden: new Set(store.get('hiddenPlans', [])), // plans you hid from your lists (this browser; nobody else's)
+  muted: new Set(store.get('mutedPlans', [])), // shared plans you muted (this browser): off Needs you and notifications, but what is addressed to you by name
   hiddenOpen: store.get('hiddenOpen', false), // the "Hidden plans" list unfolded (kept)
   closedOpen: store.get('closedOpen', false), // the "Closed plans" list unfolded (kept)
+  awayOpen: store.get('awayOpen', true), // the "Put away" list unfolded (kept)
+  away: new Map(), // plan key -> what putting it away would do (shown on its page until done or cancelled)
+  leave: new Map(), // plan key -> what leaving it would do, and who takes what is yours (its page, until done or cancelled)
   pane: store.get('pane', null), // the terminal shown: a session, `ph#<plan>` (no coordinator) or null
   compose: null, // the inline composer in Needs you: {nkey, action, p, task, label, button, optional}
   drafts: new Map(),
@@ -322,6 +326,7 @@ function focusMenu(p = currentPlan(), anchor = null) {
     { key: 'w', label: 'In a new window, focused (a second screen)', run: () => planInTab(p, true) },
     ...(teamOn() && p.team && !p.team.shared && p.open ? [{ key: 's', label: 'Share with your team…', run: () => askShare(p) }] : []),
     ...(p.open ? [{ key: 'h', label: S.hidden.has(p.key) ? 'Show in my lists again' : 'Hide from my lists (yours only)', run: () => setHidden(p, !S.hidden.has(p.key)) }] : []),
+    ...(p.open && p.team?.shared ? [{ key: 'u', label: S.muted.has(p.key) ? 'Unmute' : 'Mute (yours only)', run: () => setMuted(p, !S.muted.has(p.key)) }] : []),
   ];
   const done = () => (closeMenu(), document.removeEventListener('keydown', onKey, true), removeEventListener('pointerdown', onAway, true));
   const onKey = (e) => {
@@ -351,7 +356,11 @@ const allPlans = () => projects().flatMap((pr) => pr.plans.map((p) => ({ ...p, p
 const openPlans = () => allPlans().filter((p) => p.open);
 function planByKey(key) {
   const p = allPlans().find((x) => x.key === key);
-  if (p && !p.open && S.closed.has(key)) return { ...S.closed.get(key), project: p.project };
+  if (p && !p.open && S.closed.has(key)) {
+    const c = S.closed.get(key);
+    // put away (src/away.mjs): looked at as it was, read-only: not open, nothing of it needs you
+    return p.away ? { ...c, project: p.project, away: p.away, open: false, attention: { mine: [], queued: [], todos: [], others: [] } } : { ...c, project: p.project };
+  }
   return p ?? null;
 }
 const planTitle = (p) => p?.st?.title ?? p?.summary?.title ?? p?.id ?? '';
@@ -390,6 +399,45 @@ const allFinished = (st) => {
 };
 /** Hidden by you (◎ menu, its header's hide, ⌘K): out of Plans, In flight, Your tasks; Needs you still shows it. */
 const hiddenPlan = (p) => S.hidden.has(p.key) && S.focus !== p.id;
+/**
+ * Muted (docs/team-plans.md, Leaving, putting away, disk): a shared plan off your Needs you
+ * and notifications, but what is addressed to you by name (a question or a permission for
+ * you, a review of yours, a conflict of yours). Nothing is removed; yours only (this browser).
+ */
+const muted = (p) => S.muted.has(p.key);
+/** A line icon (16×16, the current colour) from its paths: the header's bell, eye. */
+function lineIcon(...paths) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 16 16', width: '13', height: '13', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
+  for (const d of paths) {
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+const BELL = ['M3.5 11.5h9l-1.25-1.75V7a3.25 3.25 0 0 0-6.5 0v2.75z', 'M6.75 13.25a1.4 1.4 0 0 0 2.5 0'];
+const SLASH = 'M2.5 2.5l11 11';
+const EYE = ['M1.5 8s2.4-4.25 6.5-4.25S14.5 8 14.5 8s-2.4 4.25-6.5 4.25S1.5 8 1.5 8z', 'M8 9.75a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5z'];
+/** 🔔 on a shared plan's header: mute (shown on hover); muted: the bell crossed out, always, a click unmutes. */
+function muteButton(p) {
+  if (!p.team?.shared || !p.open) return '';
+  const on = muted(p);
+  return h('button', {
+    class: `icon muteb${on ? ' on' : ''}`,
+    title: on ? 'muted (yours only): off your Needs you and notifications, but what is addressed to you by name · click: unmute' : 'mute this plan (yours only): off your Needs you and notifications, but what is addressed to you by name',
+    onclick: (e) => (e.stopPropagation(), setMuted(p, !on)),
+  }, on ? lineIcon(...BELL, SLASH) : lineIcon(...BELL));
+}
+const byName = (it) => String(it.for ?? '').includes('@') || it.kind === 'your-review' || it.kind === 'conflict';
+const mutedOut = (p, it) => muted(p) && !byName(it);
+function setMuted(p, on) {
+  on ? S.muted.add(p.key) : S.muted.delete(p.key);
+  store.set('mutedPlans', [...S.muted]);
+  toast(on ? `${planTitle(p)} muted: off Needs you and notifications, but what is addressed to you by name (yours only; others see nothing)` : `${planTitle(p)} unmuted`);
+  render();
+}
 function setHidden(p, hide) {
   hide ? S.hidden.add(p.key) : S.hidden.delete(p.key);
   store.set('hiddenPlans', [...S.hidden]);
@@ -495,7 +543,8 @@ async function load(plans = null) {
       let missing = false;
       for (const pr of ov.projects)
         pr.plans = pr.plans.map((p) => {
-          if (p.same) return prev.get(p.key) ?? ((missing = true), p);
+          // unchanged, but its backup said again (it changes without the log: src/backup.mjs)
+          if (p.same) return prev.has(p.key) ? { ...prev.get(p.key), backup: p.backup } : ((missing = true), p);
           if (p.delta == null) return p;
           // the changed tasks, onto the version the page has
           const old = prev.get(p.key);
@@ -565,15 +614,20 @@ const planKinds = (v) => ['plan', 'planlog', 'planchanges'].includes(v.kind) || 
 let fromPeek = false;
 document.addEventListener('pointerdown', (e) => (fromPeek = !!e.target.closest?.('#needs-peek')), true);
 const insp = () => (fromPeek && peek.isOpen() ? peek : drawer);
-const openTask = (p, task) => insp().open({ key: `task#${p.key}#${task}`, kind: 'task', pk: p.key, task }, { replace: taskKinds(insp().current() ?? {}) && insp().current()?.task === task });
-const openPlan = (p, kind = 'plan') => insp().open({ key: `${kind}#${p.key}`, kind, pk: p.key }, { replace: planKinds(insp().current() ?? {}) && insp().current()?.pk === p.key });
+const openTask = (p, task, o = {}) => insp().open({ key: `task#${p.key}#${task}`, kind: 'task', pk: p.key, task }, { replace: o.replace ?? (taskKinds(insp().current() ?? {}) && insp().current()?.task === task) });
+const openPlan = (p, kind = 'plan', o = {}) => insp().open({ key: `${kind}#${p.key}`, kind, pk: p.key }, { replace: o.replace ?? (planKinds(insp().current() ?? {}) && insp().current()?.pk === p.key) });
 const openLive = (p, task, ref = null) => {
   const cur = insp().current();
   const v = insp().open({ key: `live#${p.key}#${task}`, kind: 'live', pk: p.key, task, ...(ref ? { ref } : {}) }, { replace: !!cur && taskKinds(cur) && cur.task === task && cur.pk === p.key });
   if (ref && v.ref !== ref) (v.ref = ref), (v.rt.item = null), insp().refresh();
   return v;
 };
-const openFile = (p, path) => insp().open({ key: `file#${p.root}#${path}`, kind: 'file', pk: p.key, path });
+// a workspace's own page about a plan (or one of its tasks): `render(el)` draws it, again on each refresh;
+// one page in place of another (stepping through rows with keys), not a step each
+const openPage = (p, o) => insp().open({ key: `page#${p.key}#${o.id}`, kind: 'page', pk: p.key, task: o.task ?? null, title: o.title ?? '', render: o.render }, { replace: o.replace ?? insp().current()?.kind === 'page' });
+// {find: {terms, line, text}}: shown at that place (a search's hit), its terms marked
+let findN = 0;
+const openFile = (p, path, o = {}) => insp().open({ key: `file#${p.root}#${path}`, kind: 'file', pk: p.key, path, find: o.find ? { ...o.find, n: ++findN } : null }, { replace: !!o.replace });
 const openDiff = (p, task, file) => {
   const cur = insp().current();
   const tabbed = !file && cur && cur.pk === p.key && (task ? taskKinds(cur) && cur.task === task : planKinds(cur));
@@ -594,30 +648,39 @@ function headOf(v) {
   const t = v.task ? p?.st?.tasks[v.task] : null;
   if (t) for (const x of parentsOf(p, t)) crumbs.push({ label: `${x.id} ${x.title}`, run: () => openTask(p, x.id) });
   if (v.task) crumbs.push({ label: `${v.task} ${t?.title ?? ''}`, run: v.kind === 'task' ? null : () => openTask(p, v.task) });
-  if (v.kind === 'need') crumbs.push({ label: NEED_TITLE[v.snap?.kind] ?? 'Needs you' });
+  if (v.kind === 'need') crumbs.push({ label: v.snap ? needTitle(v, v.snap, p) : 'Needs you' });
+  if (v.kind === 'page' && v.title) crumbs.push({ label: v.title });
   if (v.kind === 'file') crumbs.push({ label: v.path });
   if (v.kind === 'diff' && v.file) crumbs.push({ label: v.file });
   if (v.kind === 'docvers') crumbs.push({ label: `${v.path} · versions` });
   if (crumbs.length > 1) crumbs[crumbs.length - 1].run = null;
+  // a Needs-you item's tabs are its task's (or plan's) with the item first: they stay while
+  // you go through them (the task's views remember the item, `via`), This item goes back to it
+  const box = [drawer, peek].find((d) => d.get(v.key) === v) ?? drawer;
+  const item = v.kind === 'need' ? v : v.via ? box.get(v.via) : null;
+  const viaItem = (open) => () => asTabOf(item, open);
   let tabs = [];
-  if (v.kind === 'need')
+  if (p?.st && (v.kind === 'need' ? t : taskKinds(v)))
     tabs = [
-      { label: 'This item', on: true, run: () => {} },
-      ...(t ? [{ label: 'Task', run: () => openTask(p, t.id) }, ...(!t.children.length ? [{ label: 'Live', run: () => openLive(p, t.id) }] : []), { label: 'Changes', run: () => openDiff(p, t.id) }] : p?.st ? [{ label: 'Plan', run: () => openPlan(p) }] : []),
+      { label: item ? 'Task' : 'Overview', on: v.kind === 'task', run: viaItem(() => openTask(p, t?.id ?? v.task)) },
+      ...(t && !t.children.length ? [{ label: 'Live', on: v.kind === 'live', run: viaItem(() => openLive(p, t.id)) }] : []),
+      { label: 'Changes', on: v.kind === 'diff', run: viaItem(() => openDiff(p, t?.id ?? v.task)) },
     ];
-  else if (p?.st && taskKinds(v))
+  else if (p?.st && (v.kind === 'need' || planKinds(v)))
     tabs = [
-      { label: 'Overview', on: v.kind === 'task', run: () => openTask(p, v.task) },
-      ...(t && !t.children.length ? [{ label: 'Live', on: v.kind === 'live', run: () => openLive(p, v.task) }] : []),
-      { label: 'Changes', on: v.kind === 'diff', run: () => openDiff(p, v.task) },
+      { label: item ? 'Plan' : 'Overview', on: v.kind === 'plan', run: viaItem(() => openPlan(p, 'plan')) },
+      { label: 'Log', on: v.kind === 'planlog', run: viaItem(() => openPlan(p, 'planlog')) },
+      { label: 'Changes', on: v.kind === 'planchanges', run: viaItem(() => openPlan(p, 'planchanges')) },
+      { label: 'Diff', on: v.kind === 'diff', run: viaItem(() => openDiff(p, null)) },
     ];
-  else if (p?.st && planKinds(v))
+  if (v.kind === 'page' && p?.st && t)
     tabs = [
-      { label: 'Overview', on: v.kind === 'plan', run: () => openPlan(p, 'plan') },
-      { label: 'Log', on: v.kind === 'planlog', run: () => openPlan(p, 'planlog') },
-      { label: 'Changes', on: v.kind === 'planchanges', run: () => openPlan(p, 'planchanges') },
-      { label: 'Diff', on: v.kind === 'diff', run: () => openDiff(p, null) },
+      { label: v.title || 'Page', on: true, run: () => {} },
+      { label: 'Task', on: false, run: () => openTask(p, t.id, { replace: false }) },
+      ...(!t.children.length ? [{ label: 'Live', on: false, run: () => openLive(p, t.id) }] : []),
+      { label: 'Changes', on: false, run: () => openDiff(p, t.id) },
     ];
+  if (item) tabs.unshift({ label: 'This item', on: v.kind === 'need', run: () => v.kind !== 'need' && box.toItem(item.key) });
   const agent = p && t ? agentOf(p, t.owner) : null;
   const tools = agent && agent.role !== 'coordinator' ? [h('button', { class: 'btn', title: 'its agent’s terminal (g)', onclick: () => showTerminal(agent.handle, true) }, h('span', { class: `dot ${agent.status}` }), ` ${agent.name}`)] : [];
   // the other tabs of a task or plan (live, changes, log): ask from here (m); its overview has it among its actions
@@ -638,17 +701,73 @@ function renderView(v, el) {
   if (v.kind === 'newplan') return newPlanPage(v, el);
   const p = planByKey(v.pk);
   if (v.kind === 'need') return needPage(v, el);
+  if (v.kind === 'page') {
+    if (!v.render) return void el.replaceChildren(h('div', { class: 'empty' }, 'Open it again from its workspace.'));
+    try {
+      return void v.render(el);
+    } catch (e) {
+      return void el.replaceChildren(h('div', { class: 'empty' }, `This page failed: ${e.message}`));
+    }
+  }
   if ((v.kind === 'planlog' || v.kind === 'planchanges') && p?.st) {
     el.replaceChildren(h('div', { class: 'list' }, v.kind === 'planlog' ? logList(p) : changesList(p)));
     return;
   }
   renderTab(v, el);
 }
-const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => (markOpen(), sawCurrent()) });
+// the details open beside the list they were opened from: a click in Plans, in Needs you /
+// Your tasks (the left column) or In flight says which (⏎ in a list is a click too)
+let clickedIn = null;
+document.addEventListener('click', (e) => {
+  const el = e.target.closest?.('#plans, #leftcol, #flight');
+  clickedIn = { from: { plans: 'plans', leftcol: 'left', flight: 'right' }[el?.id], t: performance.now() };
+}, true);
+const openedFrom = () => (clickedIn && performance.now() - clickedIn.t < 1500 ? clickedIn.from : undefined);
+/** The left edge beside a list (in #main), or null: not in the cockpit, the list hidden, under 520px left beside it. */
+function besideList(from) {
+  const el = !document.body.classList.contains('ws-other') && $(from === 'plans' ? '#plans' : from === 'left' ? '#leftcol' : null);
+  if (!el || el.offsetWidth < 40) return null;
+  // after the list's border (it stays to drag), in layout px (#cockpit holds the lists, at #main's left)
+  const gutter = el.nextElementSibling?.classList.contains('gutter') ? el.nextElementSibling.offsetWidth : 0;
+  const left = el.offsetLeft + el.offsetWidth + gutter;
+  return $('#main').clientWidth - left >= 520 ? left : null;
+}
+// what a Needs-you item's tab opens is a tab of that item (drawer.js: via)
+let openingVia;
+function asTabOf(item, open) {
+  openingVia = item?.key;
+  try {
+    return open();
+  } finally {
+    openingVia = undefined;
+  }
+}
+const drawer = createDrawer({ host: $('#drawer'), render: renderView, head: headOf, onChange: () => (markOpen(), sawCurrent(), tellDetails()), origin: openedFrom, beside: besideList, via: () => openingVia });
+// a list's width changed (its border dragged, a panel hidden, the window): the details stay beside it
+new ResizeObserver(() => drawer.place()).observe($('#cockpit'));
+for (const id of ['#plans', '#leftcol']) new ResizeObserver(() => drawer.place()).observe($(id));
+/** j k in the list the details stand beside: they show the row under the cursor. */
+function followCursor() {
+  const v = drawer.current();
+  if (!v?.from || v.from === 'right' || !$('#drawer').dataset.side || peek.isOpen()) return;
+  const row = $('.kcur');
+  if (!row?.dataset.open || row.classList.contains('open')) return;
+  const list = row.closest('#plans, #leftcol');
+  if (list && (list.id === 'plans' ? 'plans' : 'left') === v.from) row.click();
+}
 // outside the cockpit, an item of Needs you opens beside the slide-in, over the workspace (its
 // own details stay as they are)
-const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent()) });
+const peek = createDrawer({ host: $('#needs-peek'), render: renderView, head: headOf, nav: false, onChange: () => (markOpen(), sawCurrent()), via: () => openingVia });
 /** The plan of what the details show now: looked at (its news read). */
+/** The shown workspace's atf.on('details') hears what the details show now (once per change). */
+let toldDetails = '';
+function tellDetails() {
+  const d = detailsNow();
+  const sig = JSON.stringify(d);
+  if (sig === toldDetails) return;
+  toldDetails = sig;
+  for (const w of wsDetailsFns) if (w.ws === ws.current()) try { w.fn(d); } catch (e) { console.warn(`atf: workspace ${w.ws} failed on details`, e); }
+}
 function sawCurrent() {
   if (!S.ov) return;
   const v = (peek.isOpen() && peek.current()) || (drawer.isOpen() && drawer.current());
@@ -665,19 +784,32 @@ const wsContext = new Map(); // workspace -> fn() -> {plan?: key}: what it shows
 const editedFrom = new Map(); // an editor's session -> the session shown before it opened
 const wsPanels = [];
 const wsKeyHooks = new Map(); // workspace -> fn(e): atf.onKey (its prefix key: in its terminals, and on the page while it is shown)
+const wsInspector = new Map(); // workspace -> the element the details are docked in while it is shown (atf.inspector)
+const wsDetailsFns = []; // {ws, fn}: atf.on('details', fn): what the details show changed
+/** The details docked in the shown workspace's inspector column, or sliding in as everywhere else. */
+function syncDock() {
+  const el = wsInspector.get(ws.current());
+  drawer.dock(el?.isConnected ? el : null);
+}
+/** What the details show, for a workspace: {plan: key, task, kind} or null. */
+function detailsNow() {
+  const v = drawer.current();
+  return v ? { plan: v.pk ?? null, task: v.task ?? null, kind: v.kind } : null;
+}
 const wsSettingsFns = []; // {ws, fn}: atf.on('settings', fn) // panels workspaces declared, for the rail: {ws, id, label, svg|icon, shown(), toggle(), badge?()}
 // the frame's own keys: a workspace cannot take them
 const FRAME_KEYS = new Set(['n', 'F', 'V', 'f', 'C', 'g', ',', '?', '>', 's', 'S', 'N', 'm', 'c', 'a', 'x', 'r', 'L', 'd', 'o', '[', ']', 'Escape']);
 const ws = createWorkspaces({
-  onSwitch: () => (render(), terms.refit()),
+  onSwitch: () => (syncDock(), render(), terms.refit()),
   // the terminal panel as it was left in that workspace (docs/shells-design.md §1)
   onShown: (name) => termsFor(name),
   onNeeds: () => (ws.needsOpen() || peek.close(), $('#needs-peek').classList.remove('alone'), store.set('needsOpen', ws.needsOpen()), renderRail()),
   // a workspace switched off: its keys, commands, panels and context go
   forget: (n) => {
-    for (const arr of [wsKeys, wsPrefixKeys, wsCommands, wsPanels, wsSettingsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
+    for (const arr of [wsKeys, wsPrefixKeys, wsCommands, wsPanels, wsSettingsFns, wsDetailsFns]) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].ws === n) arr.splice(i, 1);
     wsContext.delete(n);
     wsKeyHooks.delete(n);
+    if (wsInspector.delete(n)) syncDock();
     renderRail();
   },
   api: (name) => ({
@@ -696,14 +828,19 @@ const ws = createWorkspaces({
     pressing,
     afterPress,
     // 'change': the plans or agents changed; 'settings': one of its settings; 'shown': switched to it
-    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'theme' ? typeof fn === 'function' && wsThemeFns.push({ ws: name, fn }) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
+    on: (ev, fn) => (ev === 'change' ? ws.on(name, fn) : ev === 'shown' ? typeof fn === 'function' && ws.onShown(name, fn) : ev === 'theme' ? typeof fn === 'function' && wsThemeFns.push({ ws: name, fn }) : ev === 'details' ? typeof fn === 'function' && wsDetailsFns.push({ ws: name, fn }) : ev === 'settings' && typeof fn === 'function' && wsSettingsFns.push({ ws: name, fn })),
     // the theme in use: {id, dark}; its colours are the CSS variables on the page (### Styling)
     theme: () => themeInfo(),
     // its own settings (workspace.json "settings"): a project's for `scope: project` ones; secrets only true / false (set or not)
     settings: (root) => api(`ws-settings?${q({ name, ...(root ? { root } : {}) })}`).then((r) => r.settings),
     // act: the cockpit's own ways
-    openTask: (key, id) => planByKey(key) && openTask(planByKey(key), id),
-    openPlan: (key) => planByKey(key) && openPlan(planByKey(key)),
+    // {replace: true}: in place of what the details show, not a step back to it (stepping through tasks)
+    openTask: (key, id, o) => planByKey(key) && openTask(planByKey(key), id, o),
+    openPlan: (key, o) => planByKey(key) && openPlan(planByKey(key), 'plan', o),
+    // the details docked in `el` (a column of yours) while your workspace is shown; null: sliding in again
+    inspector: (el) => (el ? wsInspector.set(name, el) : wsInspector.delete(name), syncDock()),
+    // what the details show: {plan: key, task, kind} or null (atf.on('details', fn) when it changes)
+    details: detailsNow,
     showTerminal: (handle) => showTerminal(handle, true),
     act: (key, task, action, message) => api('action', { root: planByKey(key)?.root, plan: planByKey(key)?.id, action, task, message }),
     // add to the frame: search commands, its tab's badge
@@ -716,8 +853,27 @@ const ws = createWorkspaces({
       const p = planByKey(key);
       return p ? api(`changes?${q({ root: p.root, plan: p.id })}`) : Promise.resolve(null);
     },
-    openFile: (key, path) => planByKey(key) && openFile(planByKey(key), path),
+    // {find: {terms, line, text}}: at a search's hit (its terms marked, scrolled to it); {replace}
+    openFile: (key, path, o) => planByKey(key) && openFile(planByKey(key), path, o),
+    // people, as the cockpit names them (docs/team-plans.md): `human` is the writer's person
+    // (`person`: whose), an email their name, another person's agent `lea/…`; a shared plan's ⇄ chip
+    // (`team`: the plan's people when the page does not hold them, a closed plan's: atf.team on the server)
+    who: (key, id, person = null, team = null) => whoOf(planByKey(key)?.team ? planByKey(key) : { team }, id, person),
+    // a Needs-you item of the plan in the details, as Needs you opens it (its Answer, Take it,
+    // Settled…): {question: 'Q2'} | {conflict: 'C1'} | {taken: 'T4'}; the whole plan's (another
+    // person's, nobody's) too. false: none such (handled, or a plan the page does not hold)
+    openNeed: (key, m = {}) => {
+      const p = planByKey(key);
+      const it = p && [...itemsOf(p), ...(p.attention?.others ?? [])].find((x) => (m.question ? x.kind === 'plan-question' && x.question === m.question : m.conflict ? x.kind === 'conflict' && x.conflict === m.conflict : m.taken ? x.kind === 'taken' && x.task === m.taken : false));
+      return it ? (openItem(it, p), true) : false;
+    },
+    // muted by you (a shared plan, this browser): only what is addressed to you by name counts
+    muted: (key) => S.muted?.has(key) ?? false,
+    sharedChip: (key, team = null) => sharedChip(planByKey(key)?.team ? planByKey(key) : { team }) || null,
     openDiff: (key, task, file) => planByKey(key) && openDiff(planByKey(key), task, file),
+    // a page of the workspace's own in the details: {id, title, task?, render(el), replace?}; drawn again on each refresh, and on refreshPage()
+    openPage: (key, o) => planByKey(key) && (openPage(planByKey(key), o), true),
+    refreshPage: () => refreshIf((v) => v.kind === 'page'),
     // the cockpit's viewer: Markdown rendered (sanitized), code highlighted
     render: {
       markdown: (text, opts) => renderMarkdown(text, opts),
@@ -981,9 +1137,88 @@ function actionsFor({ p, task, tab }) {
     out.push({ key: 'm', label: 'Ask the coordinator', run: c('plan-note', `Ask the coordinator about “${planTitle(p)}”`, ASK) });
     const finished = allFinished(p.st);
     out.push({ key: 'c', label: 'Close plan', primary: finished, danger: !finished, run: c('close-plan', `Close "${planTitle(p)}": a closing note (optional)`, { button: 'Close plan' }) });
-  } else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
+  } else if (p.away) out.push({ label: 'Continue', primary: true, run: () => continueAway(p), tip: 'work on it again: a shared plan synced (what others did meanwhile, its documents); its open tasks\' directories made again, on their branches' });
+  else out.push({ label: 'Reopen plan', primary: true, run: c('reopen-plan', `Reopen "${planTitle(p)}": why? (optional, for its coordinator)`, { button: 'Reopen plan' }), tip: 'active again, its tasks as they were; then start its coordinator' });
+  if (p.st?.shared && p.open) out.push({ label: muted(p) ? 'Unmute' : 'Mute', run: () => setMuted(p, !muted(p)), tip: muted(p) ? 'back on your Needs you and notifications' : 'yours only (this browser): off your Needs you and notifications, but what is addressed to you by name; nothing is removed, others see nothing' });
+  if (p.st?.shared && !p.away) out.push({ label: 'Leave…', danger: true, run: () => askLeave(p), tip: 'no longer on this shared plan: what is yours goes to whom you say (or nobody), others see you left, it goes from this devpod. First what it would do; atf plan join brings you back' });
+  if (!p.away) out.push({ label: 'Put away…', run: () => askAway(p), tip: 'free its disk on this devpod: its task directories (open tasks\' too), a shared plan\'s documents; read-only until you continue it; others see nothing. First what it would do' });
   return dedupe(out);
 }
+/** Putting a plan away (src/away.mjs): what it would do, shown on its page, then done there. */
+async function askAway(p) {
+  S.away.set(p.key, { loading: true });
+  openPlan(p);
+  refreshTab({ key: `plan#${p.key}` });
+  try {
+    S.away.set(p.key, await api(`away?${q({ root: p.root, plan: p.id })}`));
+  } catch (e) {
+    S.away.set(p.key, { error: e.message, blockers: [e.message], dirs: [] });
+  }
+  refreshTab({ key: `plan#${p.key}` });
+}
+async function doAway(p) {
+  try {
+    const r = await api('away', { root: p.root, plan: p.id });
+    S.away.delete(p.key);
+    toast(`${planTitle(p)} put away: ${sizeText(r.freed)} freed. Continue brings it back (Plans › Put away)`);
+    drawer.close();
+    await load();
+  } catch (e) {
+    toast(e.message, true);
+    askAway(p);
+  }
+}
+/** Leaving a shared plan (src/leave.mjs): what is yours and who takes it, on its page, then done. */
+async function askLeave(p) {
+  const old = S.leave.get(p.key);
+  S.leave.set(p.key, { loading: true });
+  openPlan(p);
+  refreshTab({ key: `plan#${p.key}` });
+  let r;
+  try {
+    r = await api(`leave?${q({ root: p.root, plan: p.id })}`);
+  } catch (e) {
+    r = { ok: false, message: e.message };
+  }
+  if (r.ok === false) S.leave.set(p.key, { error: r.message });
+  else {
+    // nobody, unless said otherwise (kept across Check again)
+    const settle = { tasks: Object.fromEntries(r.theirs.tasks.map((t) => [t.id, old?.settle?.tasks?.[t.id] ?? ''])), questions: Object.fromEntries(r.theirs.questions.map((x) => [x.id, old?.settle?.questions?.[x.id] ?? ''])) };
+    S.leave.set(p.key, { ...r, settle });
+  }
+  refreshTab({ key: `plan#${p.key}` });
+}
+async function doLeave(p) {
+  const st = S.leave.get(p.key);
+  if (!st || st.working) return;
+  st.working = true;
+  refreshTab({ key: `plan#${p.key}` });
+  let r;
+  try {
+    r = await api('leave', { root: p.root, plan: p.id, settle: st.settle });
+  } catch (e) {
+    r = { ok: false, message: e.message };
+  }
+  if (r.ok === false) {
+    toast(r.message, true);
+    st.working = false;
+    return askLeave(p);
+  }
+  S.leave.delete(p.key);
+  toast(`you left ${planTitle(p)}: others see it; it is gone from this devpod${r.keptScratch ? ` (its scratch folder kept aside: ${r.keptScratch})` : ''}. atf plan join ${p.id} brings you back`);
+  drawer.close();
+  await load();
+}
+async function continueAway(p) {
+  try {
+    const r = await api('continue', { root: p.root, plan: p.id });
+    toast(`${p.summary?.title ?? p.id} continued${r.restored?.length ? `: task directories back (${r.restored.map((x) => `${x.task}${x.files?.length ? ` with ${x.files.join(', ')}` : ''}`).join(', ')})` : ''}${r.failed?.length ? `; not made: ${r.failed.map((x) => `${x.task} (${x.error})`).join('; ')}` : ''}`);
+    await load();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+const sizeText = (n) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${Math.round(n / (1 << 20))} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);
 /** The composer of "Ask the coordinator": what it says, where the answer comes. */
 const ASK = { button: 'Ask', placeholder: 'Your question or what you want. The coordinator is woken; its answer comes under Needs you.' };
 /**
@@ -1002,9 +1237,10 @@ function askFrom(p, v) {
   const page = t ? openTask(p, t.id) : openPlan(p, 'plan');
   compose(page, t ? 'note' : 'plan-note', p, t?.id ?? null, `Ask the coordinator about ${t ? t.id : `“${planTitle(p)}”`}${about ? `: ${about}` : ''}`, { ...ASK, context: about ? `About ${about}:` : null });
 }
+// one action per key (a key's second one: dropped); those without a key all stay
 const dedupe = (list) => {
   const seen = new Set();
-  return list.filter((a) => !seen.has(a.key) && seen.add(a.key));
+  return list.filter((a) => !a.key || (!seen.has(a.key) && seen.add(a.key)));
 };
 
 // ---------------------------------------------------------------- terminals
@@ -1325,7 +1561,7 @@ function newsOf(p) {
 }
 /** You looked at the plan: its news are read. */
 function sawPlan(p) {
-  if (!p?.key) return;
+  if (!p?.key || !p.attention) return; // a closed plan (its summary only until loaded): no news
   const had = newsOf(p);
   seenAt.set(p.key, Date.now());
   store.set('planSeen', Object.fromEntries(seenAt));
@@ -1444,7 +1680,7 @@ function planHead(p, extra = []) {
     h('span', { class: 'pname' }, planTitle(p)),
     h('span', { class: 'proj', title: `project ${p.project.name}: ${shortPath(p.project.dir)}` }, p.project.name),
     sharedChip(p),
-    h('span', { class: 'right' }, coordChip(p), extra, focusButton(p)),
+    h('span', { class: 'right' }, coordChip(p), extra, muteButton(p), focusButton(p)),
   );
 }
 /** ⇄ on a shared plan's header: how many people are on it; who shared it, when, its sync, on hover. */
@@ -1453,9 +1689,10 @@ function sharedChip(p) {
   if (!sh) return '';
   const tm = p.team;
   const name = (e) => (e ? tm.names?.[e] ?? e : '?');
-  const people = Object.keys(tm.names ?? {});
+  const left = new Set(tm.left ?? []); // left the plan (src/leave.mjs): named, not counted
+  const people = Object.keys(tm.names ?? {}).filter((e) => !left.has(e));
   const sync = sh.error ? `sync failing: ${sh.error}` : sh.syncedAt ? `synced ${ago(sh.syncedAt)} ago` : 'not synced yet';
-  const tip = [`shared with your team · by ${sh.by === tm.me ? 'you' : name(sh.by)}${sh.at ? `, ${ago(sh.at)} ago` : ''}`, `people: ${people.map(name).join(', ') || '—'}`, sync].join('\n');
+  const tip = [`shared with your team · by ${sh.by === tm.me ? 'you' : name(sh.by)}${sh.at ? `, ${ago(sh.at)} ago` : ''}`, `people: ${people.map(name).join(', ') || '—'}`, ...(left.size ? [`left: ${[...left].map(name).join(', ')}`] : []), sync].join('\n');
   return h('span', { class: `shchip${sh.error ? ' err' : ''}`, title: tip }, '⇄', people.length > 1 ? ` ${people.length}` : '');
 }
 /** In flight's plan head: with news from its coordinator, its part of the border lit and the chip saying what. */
@@ -1564,14 +1801,15 @@ function inline(it, p, action, label, button, optional = false) {
 function actionsOfNeed(it, p, { inDetails = false } = {}) {
   // while one of its actions is on its way: its buttons wait, the pressed one says so
   const wait = S.pending.get(it.nkey);
+  // in its details, what its tabs open (its task or plan, Live) is no button of its own
   const b = (label, run, primary = false) =>
-    h(
+    inDetails && ['Open', 'Open the plan', 'Live'].includes(label) ? '' : h(
       'button',
       { class: `${inDetails ? 'btn' : ''}${primary ? (inDetails ? ' primary' : 'primary') : ''}${wait === label ? ' working' : ''}`, disabled: wait ? true : null, onclick: (e) => (e.stopPropagation(), run()) },
-      wait === label ? `${label}…` : label === 'Open' && inDetails ? (it.task ? 'The task' : 'The plan') : label === 'Open the plan' && inDetails ? 'The plan' : label,
+      wait === label ? `${label}…` : label,
     );
   const once = (label, fn) => () => pendingRun(it, label, fn);
-  const open = inDetails ? () => (it.task ? openTask(p, it.task) : openPlan(p)) : () => openItem(it, p);
+  const open = () => openItem(it, p);
   switch (it.kind) {
     case 'your-review':
       return [b('Approve', once('Approve', () => act('approve', p, it.task).then((ok) => ok && settled(it))), true), b('Request changes', inline(it, p, 'changes', `What should change in ${it.task}?`, 'Send change request')), b('Open', open)];
@@ -1637,7 +1875,8 @@ function openItem(it, p, { float = false } = {}) {
   const over = ws.current() !== 'cockpit' && (ws.needsOpen() || float);
   $('#needs-peek').classList.toggle('alone', over && !ws.needsOpen());
   const d = over ? peek : drawer;
-  return d.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: d.current()?.kind === 'need' });
+  // instead of the item shown (with the tab of it shown: one step)
+  return d.open({ key: `need#${it.nkey}`, kind: 'need', pk: p.key, nkey: it.nkey, task: it.task ?? null, snap }, { replace: d.current()?.kind === 'need' || !!d.current()?.via });
 }
 /** The items of a plan that a details view of an item looks up (they change with the plan). */
 const itemsOf = (p) => [...(p.attention?.mine ?? []), ...orphansOf(p), ...(p.attention?.todos ?? [])];
@@ -1660,6 +1899,9 @@ const NEED_TITLE = {
   finished: 'All tasks finished',
   'your-task': 'Your task',
 };
+/** A Needs-you item's title (its page's heading and its crumb): another person's or nobody's plan question says whose. */
+const needTitle = (v, it, p) =>
+  String(v.nkey).startsWith('o|') && it.kind === 'plan-question' ? (it.whose ? `A question for ${whoOf(p, it.whose)}` : 'A question for the team, nobody’s yet') : NEED_TITLE[it.kind] ?? it.kind;
 /** The details of a Needs-you item: what it is about, in full, with its actions. */
 function needPage(v, el) {
   const p = planByKey(v.pk);
@@ -1673,27 +1915,29 @@ function needPage(v, el) {
   const b = t ? briefOf(p, t.id) : null;
   const out = [];
   const sec = (title, ...kids) => h('section', { class: 'sec' }, h('h3', {}, title), ...kids);
-  out.push(h('h1', { class: 'need-h' }, h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'), other && it.kind === 'plan-question' ? (it.whose ? `A question for ${whoOf(p, it.whose)}` : 'A question for the team, nobody’s yet') : NEED_TITLE[it.kind] ?? it.kind));
+  out.push(h('h1', { class: 'need-h' }, h('span', { class: `ic k-${it.kind}` }, NEED[it.kind]?.[0] ?? '·'), needTitle(v, it, p)));
   out.push(
     h(
       'div',
       { class: 'facts' },
-      t ? h('a', { onclick: () => openTask(p, t.id) }, h('b', { class: 'mono' }, t.id), ' ', parentPath(p, t), t.title) : h('a', { onclick: () => openPlan(p) }, `▣ ${planTitle(p)}`),
-      it.actor ? h('span', {}, `from ${it.actor === S.ov.human ? 'you' : it.actor}`) : '',
+      // (what it is about: the tabs open it, Task or Plan)
+      t ? h('span', {}, h('b', { class: 'mono' }, t.id), ' ', parentPath(p, t), t.title) : h('span', {}, `▣ ${planTitle(p)}`),
+      // (a shared plan: as the cockpit names people: `human` is the writer's person, a plan question's asker's)
+      it.actor ? h('span', {}, `from ${whoOf(p, it.actor, it.person ?? (it.kind === 'plan-question' ? p?.st?.fquestions?.[it.question]?.person : null) ?? null)}`) : '',
       it.ts ? h('span', {}, `${ago(it.ts)} ago`) : '',
     ),
   );
-  if (!live) out.push(h('div', { class: 'card gone' }, h('p', {}, '✓ This no longer needs you: it was handled or changed.'), t ? h('p', {}, h('a', { onclick: () => openTask(p, t.id) }, `the task ${t.id}`)) : ''));
+  if (!live) out.push(h('div', { class: 'card gone' }, h('p', {}, '✓ This no longer needs you: it was handled or changed.')));
   const c = live && S.compose?.nkey === it.nkey ? S.compose : null;
   // (another person's: theirs to answer; to read here)
-  if (live) out.push(h('div', { class: 'toolbar need-acts' }, c ? composerFor(it, c) : other && it.whose ? [h('button', { onclick: () => openPlan(p) }, 'Open the plan')] : actionsOfNeed(it, p, { inDetails: true })));
+  if (live) out.push(h('div', { class: 'toolbar need-acts' }, c ? composerFor(it, c) : other && it.whose ? [h('button', { onclick: () => asTabOf(v, () => openPlan(p)) }, 'Open the plan')] : actionsOfNeed(it, p, { inDetails: true })));
   // what it is about, in full
   const q = b?.question;
   if (it.kind === 'plan-question') {
     const fq = p?.st?.fquestions?.[it.question];
     const ref = (id) => (p.st.tasks[id] ? h('a', { onclick: () => openTask(p, id) }, h('b', { class: 'mono' }, id), ' ', p.st.tasks[id].title) : h('span', {}, h('b', { class: 'mono' }, id), ' ', p.st.fquestions?.[id]?.message ?? ''));
     const links = [...(fq?.links ?? []).map((l) => [l.rel, l.to]), ...(fq?.linked_from ?? []).map((l) => [`${l.rel} this:`, l.from])];
-    out.push(h('div', { class: 'card ask' }, prose(it.message, 'big'), h('p', { class: 'meta' }, `${it.question} · asked by ${it.actor ?? '?'} · ${ago(fq?.ts ?? it.ts)} ago`)));
+    out.push(h('div', { class: 'card ask' }, prose(it.message, 'big'), h('p', { class: 'meta' }, `${it.question} · asked by ${it.actor ? whoOf(p, it.actor, fq?.person ?? null) : '?'} · ${ago(fq?.ts ?? it.ts)} ago`)));
     if (links.length) out.push(sec('Links', h('div', { class: 'rows' }, links.map(([rel, id]) => h('div', { class: 'r' }, h('span', { class: 'dim' }, `${rel} `), ref(id))))));
   } else if ((it.kind === 'question' || it.kind === 'coordinator-question') && (q || it.message))
     out.push(h('div', { class: 'card ask' }, prose(q?.message ?? it.message, 'big'), q?.recommend ? h('p', {}, h('b', {}, 'Recommended: '), q.recommend) : '', q?.original ? h('p', { class: 'meta' }, `originally from ${q.original.actor}: ${q.original.message}`) : '', q ? h('p', { class: 'meta' }, `asked by ${q.asked_by ?? '?'} · ${ago(q.ts)} ago`) : ''));
@@ -1726,7 +1970,7 @@ function needPage(v, el) {
   if (it.kind === 'no-coordinator' || it.kind === 'coordinator-question' || it.kind === 'plan-reply') {
     const leaves = p.st.order.filter((x) => !p.st.tasks[x].children.length);
     const fin = leaves.filter((x) => ['done', 'cancelled'].includes(p.st.tasks[x].status)).length;
-    out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : '', h('p', {}, h('a', { onclick: () => openPlan(p) }, 'the plan’s overview'))));
+    out.push(sec('The plan', h('p', {}, `${fin} of ${leaves.length} tasks done`), p.st.checkpoint?.message ? prose(p.st.checkpoint.message) : ''));
   }
   el.replaceChildren(h('div', { class: 'page' }, out));
 }
@@ -1790,7 +2034,7 @@ function composerFor(it, c) {
  * (the server's health), commands held for the human's approval (the live glance).
  */
 function orphansOf(p) {
-  if (paused(p)) return [];
+  if (paused(p) || muted(p)) return [];
   const out = Object.entries(p.health || {})
     .filter(([, v]) => v === 'orphan')
     .map(([tid]) => {
@@ -1809,7 +2053,7 @@ function orphansOf(p) {
  */
 const isInfo = (it) => it.kind === 'plan-reply';
 // a hidden plan: what asks something of you (questions, reviews, …), not that no coordinator runs
-const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it) && !(it.kind === 'no-coordinator' && hiddenPlan(p)));
+const actOf = (p) => p.attention.mine.filter((it) => !isInfo(it) && !(it.kind === 'no-coordinator' && hiddenPlan(p)) && !mutedOut(p, it));
 /** What Needs you shows of a plan: all that needs you; focused on a task you coordinate, its own. */
 const needsShown = (p) => {
   const items = [...actOf(p), ...orphansOf(p)];
@@ -2287,7 +2531,7 @@ function renderPlans() {
     };
     const head = planHead(p, [`${fin}/${leaves.length}`]);
     head.prepend(h('span', { class: 'fold', title: folded ? 'show its tasks' : 'hide its tasks', onclick: fold }, folded ? '▸' : '▾'));
-    if (S.focus !== p.id) head.querySelector('.right')?.prepend(h('button', { class: 'icon hideb', title: 'hide this plan from your lists (yours only; under Hidden plans, at the end; what needs you from it still shows)', onclick: (e) => (e.stopPropagation(), setHidden(p, true)) }, 'hide'));
+    if (S.focus !== p.id) head.querySelector('.muteb, .focusb')?.before(h('button', { class: 'icon hideb', title: 'hide this plan from your lists (yours only; under Hidden plans, at the end; what needs you from it still shows)', onclick: (e) => (e.stopPropagation(), setHidden(p, true)) }, lineIcon(...EYE, SLASH)));
     kids.push(h('section', { class: 'pgrp', style: `--pc:${colourOf(p)}` }, head, folded ? '' : h('div', { class: 'tree' }, mineTree(p) ?? (st.order.length ? treeRows(p, st.order.map((id) => st.tasks[id])) : h('div', { class: 'empty' }, 'no tasks yet')))));
   }
   if (!open.length) kids.push(h('div', { class: 'empty' }, 'No open plans. ', h('a', { onclick: () => openNewPlan() }, '+ New plan')));
@@ -2303,7 +2547,21 @@ function renderPlans() {
       for (const p of hid)
         kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, onclick: () => openPlan(p) }, h('span', {}, p.team?.shared ? '⇄' : '▣'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.project.name, ' ', h('a', { class: 'unhide', title: 'show it in your lists again', onclick: (e) => (e.stopPropagation(), setHidden(p, false)) }, 'show'))));
   }
-  const closed = S.focus ? [] : allPlans().filter((p) => !p.open);
+  // put away on this devpod (src/away.mjs): Continue brings one back
+  const away = S.focus ? [] : allPlans().filter((p) => p.away);
+  if (away.length) {
+    kids.push(h('div', { class: 'sub-h', title: 'put away on this devpod: their task directories (and a shared plan\'s documents) freed; read-only until you continue one', onclick: () => ((S.awayOpen = !S.awayOpen), store.set('awayOpen', S.awayOpen), renderPlans()) }, S.awayOpen ? '▾' : '▸', 'Put away', h('span', { class: 'n' }, away.length)));
+    if (S.awayOpen)
+      for (const p of away)
+        kids.push(
+          h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, title: `put away ${new Date(p.away.at).toLocaleString()}: read-only as it was then; Continue to work on it`, onclick: () => openPlan(p) },
+            h('span', {}, p.away.shared ? '⇄' : '▣'),
+            h('span', { class: 'tt' }, p.summary?.title ?? p.id),
+            h('span', { class: 'side' }, p.project.name, ' ', h('a', { class: 'continueb', title: 'continue it here', onclick: (e) => (e.stopPropagation(), continueAway(p)) }, 'Continue')),
+          ),
+        );
+  }
+  const closed = S.focus ? [] : allPlans().filter((p) => !p.open && !p.away);
   if (closed.length) {
     kids.push(h('div', { class: 'sub-h', onclick: () => ((S.closedOpen = !S.closedOpen), store.set('closedOpen', S.closedOpen), renderPlans()) }, S.closedOpen ? '▾' : '▸', 'Closed plans', h('span', { class: 'n' }, closed.length)));
     if (S.closedOpen) for (const p of closed) kids.push(h('div', { class: 'trow fin', dataset: { open: `plan#${p.key}` }, onclick: () => openPlan(p) }, h('span', {}, '▣'), h('span', { class: 'tt' }, planTitle(p)), h('span', { class: 'side' }, p.project.name)));
@@ -3092,7 +3350,7 @@ function notifyCheck() {
   let later = false;
   for (const p of openPlans())
     // (a coordinator's reply: said by the news, trackTurns, which knows whether you are there)
-    for (const it of [...p.attention.mine.filter((x) => !isInfo(x)), ...p.attention.todos]) {
+    for (const it of [...p.attention.mine.filter((x) => !isInfo(x)), ...p.attention.todos].filter((x) => !mutedOut(p, x))) {
       present.add(it.nkey);
       if (!firstSeen.has(it.nkey)) firstSeen.set(it.nkey, now);
       if (notified.has(it.nkey)) continue;
@@ -3396,7 +3654,7 @@ document.addEventListener('keydown', (e) => {
     if (tag !== 'TEXTAREA' && !e.target.closest?.('.xterm') && $('#palette').hidden && !$('#help').open && drawer.isOpen()) return drawer.close();
   }
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.closest?.('.xterm') || e.metaKey || e.ctrlKey || e.altKey || !$('#palette').hidden) return;
-  if (navKey(e)) return e.preventDefault();
+  if (navKey(e)) return e.preventDefault(), /^(j|k|ArrowDown|ArrowUp|G|End|Home)$/.test(e.key) && followCursor();
   if (e.key === '?') return help();
   if (e.key === '>') return e.preventDefault(), palette('>');
   const wk = wsKeys.find((k) => k.ws === ws.current() && k.key === e.key);
@@ -3499,6 +3757,26 @@ initPages({
   treeRows,
   sharedChip,
   // workspaces that open a file of a project (Files): its view in the details offers them
+  awayOf: (p) => S.away.get(p.key) ?? null,
+  // a private plan left out of backing up, or taken in again (src/backup.mjs)
+  backupPlan: async (p, off) => {
+    const r = await api('backup', { action: 'plan', root: p.root, plan: p.id, off }).catch((e) => ({ ok: false, message: e.message }));
+    if (r.ok === false) return toast(r.message, true);
+    toast(off ? `${planTitle(p)} is left out of backing up` : `${planTitle(p)} is backed up again`);
+    await load();
+  },
+  leaveOf: (p) => S.leave.get(p.key) ?? null,
+  askLeave,
+  doLeave,
+  cancelLeave: (p) => (S.leave.delete(p.key), refreshTab({ key: `plan#${p.key}` })),
+  // who takes something of yours when you leave ('' : nobody)
+  settleLeave: (p, kind, id, who) => {
+    const st = S.leave.get(p.key);
+    if (st?.settle) (st.settle[kind][id] = who), refreshTab({ key: `plan#${p.key}` });
+  },
+  doAway,
+  askAway,
+  cancelAway: (p) => (S.away.delete(p.key), refreshTab({ key: `plan#${p.key}` })),
   fileOpeners: () => ws.openers('file').map((o) => ({ title: o.title, icon: o.icon, run: (root, path, opts) => (drawer.close(), o.fn(root, path, opts)) })),
   // workspaces that open a folder of a project (a task directory, a repository): "opens": ["folder"]
   folderOpeners: () => ws.openers('folder').map((o) => ({ name: o.name, title: o.title, icon: o.icon, run: (root, dir, opts) => (drawer.close(), o.fn(root, dir, opts)) })),

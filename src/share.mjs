@@ -112,7 +112,8 @@ export function projectsDir() {
   } catch {}
   return path.resolve(d.replace(/^~(?=$|\/)/, os.homedir()));
 }
-const slug = (t) =>
+/** A folder name from a plan's title (its first words). */
+export const slug = (t) =>
   String(t || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
@@ -145,7 +146,11 @@ export async function joinPlan({ planId, remoteCfg, dir = null }) {
     fs.mkdirSync(scratchDir(root, planId), { recursive: true });
     registerRoot(root);
     setCurrentPlan(root, planId);
-    return { root, dir: folder, title, events: evs.length };
+    // left it before (src/leave.mjs): on it again; the sync process pushes it
+    const me = currentPerson(root)?.email ?? null;
+    const back = !!(me && loadPlan(root, planId).left?.[me]);
+    if (back) transact(root, planId, resolveActor({ id: 'human', role: 'human' }), () => [{ type: 'plan.left', data: { person: me, back: true, message: `${me} joined again` } }]);
+    return { root, dir: folder, title, events: evs.length, back };
   } finally {
     close();
   }

@@ -156,7 +156,35 @@ atf plan ask "Ship behind a feature flag?"          # a question about the whole
 atf plan reply "Done: the export runs nightly now"    # an answer for the human: under "needs you" until read
 atf plan status paused -m "waits for the vendor"     # set aside: off "needs you", no notifications (active: resume); not a shared plan
 atf plan checkpoint "T1 done, T2 waits for the human; next: the login button"
+atf plan repo add git@gitlab.example:shop/payment-service.git --why "the fee rules"   # cloned once, linked, recorded
+atf workspace T3 --repo payment-service --base origin/release-2   # T3's directory: a worktree of it on atf/<plan>/T3
 ```
+
+A plan's repositories are cloned once per devpod (`~/atf/repos`, `[repos] dir` in your
+config): a plan's folder links a read-only checkout of each (to read and search), and a
+task's directory has worktrees of the shared clone for what it changes, so a repository
+used in five plans is on disk once. A plan's older clones are given over with
+`atf plan repo hand-over --all` (first what it would do; `--yes` to do it): their branches,
+unpushed ones too, stashes and tags go into the shared clone, and the disk is freed.
+`atf disk` shows what a plan takes (`--all`: every plan and the shared clones) and
+`atf disk remove --can-go` removes finished tasks' directories whose work is committed
+(their branches stay; one comes back with `atf workspace <task>`); atf-web has a Remove
+button for each. A clone made in a plan's folder behind ATF's back is taken in (registered, marked found)
+and atf-web offers to hand it over; atf-web's Repositories also adds one (Add a
+repository…). Closing a plan offers to remove its task directories (open tasks' too; atf-web: on its
+page); reopening it makes the open tasks' directories again. A shared plan can be muted in atf-web (Mute on its page): off your Needs you and notifications
+but what is addressed to you by name. `atf plan leave` leaves a shared plan (what is yours given to someone or to nobody first;
+atf-web: Leave…), `atf plan join` brings you back. `atf plan away` puts a plan away on this devpod (its task directories,
+and a shared plan's documents, freed; first what it would do; read-only meanwhile) and
+`atf plan continue` brings it back, its open tasks' directories made again (a `.env` set
+aside moved back); atf-web lists those under Plans › Put away.
+
+Backing up your private plans (opt-in): `atf backup on` (atf-web: Settings › Yours › Backup)
+asks for a passphrase that locks the key their logs and documents are encrypted with on your
+devpod, for the team's database; the sync process backs them up from then on. A plan can be
+left out (`atf backup off <plan>`, or on its page); a backed-up plan is put away with its
+documents; `atf backup restore` brings them back on a new devpod. There is no reset: keep the
+passphrase in a password manager.
 
 Reviewing a task in `review`:
 

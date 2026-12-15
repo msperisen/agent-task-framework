@@ -11,7 +11,8 @@
 // changed in both places (two versions based on the same one) is merged by the devpod whose
 // version came first in the log: text with `git merge-file` (a clean merge is a new
 // version), else both are kept (theirs beside it, "name (greg).md") and it is a conflict
-// for both people. Deletes go the same way. A private plan has none of this.
+// for both people. Deletes go the same way. A private plan has none of this, unless it is
+// backed up (src/backup.mjs: the same, encrypted, nothing held back).
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -87,6 +88,21 @@ function scan(dir) {
   return out;
 }
 
+/**
+ * Documents only this devpod has: changed or new here since the last sync, or held (a
+ * secret, too large, no gitleaks). [{path, why}]. Putting a plan away waits for none.
+ */
+export function unsyncedDocs(root, plan) {
+  const s = readState(root, plan);
+  const out = [];
+  for (const [rel, f] of Object.entries(scan(docsDir(root, plan)))) {
+    const had = s.files[rel];
+    if (!had || had.size !== f.size || had.mtime !== f.mtime) out.push({ path: rel, why: had ? 'changed here, not synced yet' : 'new here, not synced yet' });
+  }
+  for (const h of Object.values(s.held)) if (!out.some((o) => o.path === h.path)) out.push({ path: h.path, why: `held: ${h.reason ?? 'not shared'}` });
+  return out;
+}
+
 /** A cheap signature of the documents folder (names, sizes, times): changed when a file is. */
 export function docsSignature(root, plan) {
   const f = scan(docsDir(root, plan));
@@ -103,7 +119,7 @@ export function docsSignature(root, plan) {
 }
 
 /** May `buf` go up? Held (recorded in s.held under `key`) when not: false. */
-function mayShare(s, key, buf, sha, what) {
+function mayShareChecked(s, key, buf, sha, what) {
   if (s.allowed.has(sha)) {
     delete s.held[key];
     return true;
@@ -123,6 +139,8 @@ function mayShare(s, key, buf, sha, what) {
  * (written locally; the sync pushes them). Recorded writes' contents go up too.
  */
 async function saveLocal(root, plan, remote, actor, s) {
+  // a backed-up private plan's remote (src/backup.mjs): only its person reads it, nothing held back
+  const mayShare = remote.ownOnly ? () => true : mayShareChecked;
   const dir = docsDir(root, plan);
   const now = scan(dir);
   const events = [];
