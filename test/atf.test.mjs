@@ -127,6 +127,20 @@ test('findCycles', () => {
   assert.equal(findCycles(s).length, 1);
 });
 
+test('cli: a text flag given as - is read from stdin (several lines, nothing expanded)', () => {
+  const { dir, env, runFail } = sandbox();
+  const withIn = (args, input) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: dir, env, input }).toString());
+  const msg = 'Login uses cookies now.\n\n- `src/auth.mjs`: the cookie\n- $HOME stays as written\n\n```sh\nnpm test\n```';
+  withIn(['add', 'one', '--desc', '-'], 'First line.\n\nSecond paragraph.\n');
+  withIn(['start', 'T1'], '');
+  withIn(['done', 'T1', '-m', '-'], `${msg}\n\n`);
+  const t = JSON.parse(execFileSync('node', [ATF, 'show', 'T1', '--json'], { cwd: dir, env }).toString());
+  assert.equal(t.description ?? t.task?.description, 'First line.\n\nSecond paragraph.');
+  assert.ok(JSON.stringify(t).includes(JSON.stringify(msg).slice(1, -1)), 'the message kept as written (trailing blank lines dropped)');
+  assert.match(runFail(['note', 'T1', '-m', '-']).error, /nothing came on stdin/);
+  assert.match(runFail(['plan', 'update', '--desc', '-', '--goal', '-']).error, /only one flag/);
+});
+
 test('cli: transitions, ownership, required messages', () => {
   const { run, runFail } = sandbox();
   run(['add', 'one']);

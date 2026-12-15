@@ -415,6 +415,15 @@ Global flags
   --json        machine-readable output
   --force       bypass transition/ownership checks
   --allow-secret  a shared plan: write it though it looks like a secret (it is none)
+
+Text from stdin
+  -m -, --relay -, --desc -, --goal -, --recommend -   the text read from stdin: several
+                lines of Markdown, nothing expanded by the shell:
+                  atf done T3 -m - <<'EOF'
+                  Login uses cookies now; tests pass.
+
+                  - \`src/auth.mjs\`: the session cookie
+                  EOF
 `;
 
 // ---------- args ----------
@@ -455,6 +464,21 @@ function parseArgs(argv) {
     else flags[key] = val;
   }
   return { pos, flags };
+}
+/**
+ * A text flag given as `-` (-m -, --relay -, --desc -, --goal -, --recommend -) is read from
+ * stdin: several lines of Markdown passed through a quoted heredoc (<<'EOF'), with nothing
+ * expanded by the shell (backticks, $). One flag only: stdin is read once.
+ */
+const STDIN_FLAGS = ['message', 'relay', 'desc', 'goal', 'recommend'];
+function fromStdin(flags) {
+  const keys = STDIN_FLAGS.filter((k) => flags[k] === '-');
+  if (!keys.length) return;
+  if (keys.length > 1) die(`only one flag can be read from stdin (-): ${keys.map((k) => `--${k}`).join(', ')}`);
+  if (process.stdin.isTTY) die(`--${keys[0]} -: reads the text from stdin, e.g. a heredoc: <<'EOF' … EOF`);
+  const text = fs.readFileSync(0, 'utf8').replace(/\s+$/, '');
+  if (!text.trim()) die(`--${keys[0]} -: nothing came on stdin`);
+  flags[keys[0]] = text;
 }
 
 // ---------- output helpers ----------
@@ -3447,6 +3471,7 @@ try {
   }
   const { pos, flags } = parseArgs(process.argv.slice(2));
   FLAGS = flags;
+  fromStdin(flags);
   // a shared plan's events are checked for secrets (src/secrets.mjs): not one, written anyway
   if (flags['allow-secret']) process.env.ATF_ALLOW_SECRET = '1';
   const cmd = pos.shift();
