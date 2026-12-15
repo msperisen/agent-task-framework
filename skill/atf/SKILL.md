@@ -109,7 +109,8 @@ For each task:
    or three sentences is formatted**, never one run-on line: short paragraphs (a blank line
    between), a list for several points (what changed, what was verified, what waits), a
    fenced code block for commands, code or output; no headings or tables in short messages.
-   Pass several lines through stdin with `-` (also `--relay -`, `--desc -`): a quoted
+   Pass several lines through stdin with `-` (also `--relay -`, `--desc -`, and `-` in
+   place of the text: `atf plan ask -`, `atf note T3 -`): a quoted
    heredoc keeps backticks and `$` as written, which a `"…"` argument would run or expand:
    ````sh
    atf done T3 -m - <<'EOF'

@@ -127,7 +127,7 @@ test('findCycles', () => {
   assert.equal(findCycles(s).length, 1);
 });
 
-test('cli: a text flag given as - is read from stdin (several lines, nothing expanded)', () => {
+test('cli: a text flag given as - is read from stdin (several lines, nothing expanded)', async () => {
   const { dir, env, runFail } = sandbox();
   const withIn = (args, input) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: dir, env, input }).toString());
   const msg = 'Login uses cookies now.\n\n- `src/auth.mjs`: the cookie\n- $HOME stays as written\n\n```sh\nnpm test\n```';
@@ -137,8 +137,27 @@ test('cli: a text flag given as - is read from stdin (several lines, nothing exp
   const t = JSON.parse(execFileSync('node', [ATF, 'show', 'T1', '--json'], { cwd: dir, env }).toString());
   assert.equal(t.description ?? t.task?.description, 'First line.\n\nSecond paragraph.');
   assert.ok(JSON.stringify(t).includes(JSON.stringify(msg).slice(1, -1)), 'the message kept as written (trailing blank lines dropped)');
+  // - in place of the text: the question, the note read from stdin (not the text "-")
+  withIn(['plan', 'ask', '-'], 'Which database?\n\n- SQLite\n- Postgres\n');
+  withIn(['note', 'T1', '-'], 'A note.\n\nTwo paragraphs.');
+  const log = fs.readFileSync(path.join(dir, '.atf', 'plans', fs.readFileSync(path.join(dir, '.atf', 'current'), 'utf8').trim(), 'events.jsonl'), 'utf8');
+  assert.ok(log.includes(JSON.stringify('Which database?\n\n- SQLite\n- Postgres')) && log.includes(JSON.stringify('A note.\n\nTwo paragraphs.')));
+  assert.ok(!log.includes('"message":"-"'), 'never the text "-"');
   assert.match(runFail(['note', 'T1', '-m', '-']).error, /nothing came on stdin/);
+  assert.match(runFail(['plan', 'ask', '-']).error, /nothing came on stdin: the text - reads the text from stdin, in the same command/);
   assert.match(runFail(['plan', 'update', '--desc', '-', '--goal', '-']).error, /only one flag/);
+  // a harness's stdin that stays open with nothing in it: refused after 2 s, never a hang
+  const t0 = Date.now();
+  const r = await new Promise((res) => {
+    const ch = spawn('node', [ATF, 'plan', 'ask', '-', '--json'], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    ch.stdout.on('data', (d) => (out += d));
+    const kill = setTimeout(() => ch.kill(), 15000);
+    ch.on('exit', (code) => (clearTimeout(kill), ch.stdin.destroy(), res({ code, out })));
+  });
+  assert.equal(r.code, 1);
+  assert.match(JSON.parse(r.out).error, /nothing came on stdin within 2 seconds/);
+  assert.ok(Date.now() - t0 < 10000);
 });
 
 test('cli: transitions, ownership, required messages', () => {

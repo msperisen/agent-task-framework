@@ -417,7 +417,8 @@ Global flags
   --allow-secret  a shared plan: write it though it looks like a secret (it is none)
 
 Text from stdin
-  -m -, --relay -, --desc -, --goal -, --recommend -   the text read from stdin: several
+  -m -, --relay -, --desc -, --goal -, --recommend -, or - as the text (atf plan ask -,
+  atf note T3 -, atf question answer Q2 -): the text read from stdin: several
                 lines of Markdown, nothing expanded by the shell:
                   atf done T3 -m - <<'EOF'
                   Login uses cookies now; tests pass.
@@ -471,15 +472,35 @@ function parseArgs(argv) {
  * expanded by the shell (backticks, $). One flag only: stdin is read once.
  */
 const STDIN_FLAGS = ['message', 'relay', 'desc', 'goal', 'recommend'];
+let stdinTaken = null; // what read stdin already: it is read once
+const STDIN_READER = `let got = false; const b = [];
+process.stdin.on('data', (d) => ((got = true), b.push(d)));
+process.stdin.on('end', () => process.stdout.write(Buffer.concat(b), () => process.exit(0)));
+process.stdin.on('error', () => process.exit(4));
+setTimeout(() => got || process.exit(3), 2000);`;
+function readStdin(what) {
+  if (stdinTaken) die(`${what} and ${stdinTaken} both read stdin (-): only one can`);
+  stdinTaken = what;
+  // nothing piped in: refused, never taken as the text "-"
+  const how = `${what} reads the text from stdin, in the same command: a quoted heredoc (atf plan ask - <<'EOF', the text, EOF); or give the text itself`;
+  if (process.stdin.isTTY) die(`nothing came on stdin: ${how}`);
+  // read by a child with a time limit: a harness (pi, opencode, Copilot, …) may hand its
+  // commands a stdin that stays open with nothing in it; a plain read would wait forever.
+  // Nothing within 2 s: refused; once text comes, until its end (30 s at most).
+  const r = spawnSync(process.execPath, ['-e', STDIN_READER], { stdio: ['inherit', 'pipe', 'ignore'], timeout: 30000, maxBuffer: 16 << 20 });
+  if (r.status === 3) die(`nothing came on stdin within 2 seconds: ${how}`);
+  if (r.status !== 0) die(`${what}: stdin could not be read${r.error ? ` (${r.error.code ?? r.error.message})` : ''}`);
+  const text = r.stdout.toString('utf8').replace(/\s+$/, '');
+  if (!text.trim()) die(`nothing came on stdin: ${how}`);
+  return text;
+}
 function fromStdin(flags) {
   const keys = STDIN_FLAGS.filter((k) => flags[k] === '-');
-  if (!keys.length) return;
   if (keys.length > 1) die(`only one flag can be read from stdin (-): ${keys.map((k) => `--${k}`).join(', ')}`);
-  if (process.stdin.isTTY) die(`--${keys[0]} -: reads the text from stdin, e.g. a heredoc: <<'EOF' … EOF`);
-  const text = fs.readFileSync(0, 'utf8').replace(/\s+$/, '');
-  if (!text.trim()) die(`--${keys[0]} -: nothing came on stdin`);
-  flags[keys[0]] = text;
+  if (keys.length) flags[keys[0]] = readStdin(`--${keys[0]} -`);
 }
+/** A message given as words (atf plan ask "<question>"): a lone `-` reads it from stdin, as `-m -` does. */
+const textArg = (words) => (words.length === 1 && words[0] === '-' ? readStdin('the text -') : words.join(' '));
 
 // ---------- output helpers ----------
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -1873,7 +1894,7 @@ const commands = {
       // them alone; answered (or by their next note on the plan), dropped with a reason, or
       // replaced (--instead Q3: that one is dropped)
       const { root, planId, actor } = ctx();
-      const message = pos.join(' ') || FLAGS.message;
+      const message = textArg(pos) || FLAGS.message;
       if (!message) die('usage: atf plan ask "<question>" [--instead Q3]');
       if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('atf plan ask is the coordinator\'s (as an agent: atf block <task> --for human -m "…")');
       let id;
@@ -1893,7 +1914,7 @@ const commands = {
       const { root, planId, actor } = ctx();
       if (sub === 'reply' && actor.role !== 'coordinator') die('atf plan reply is for the coordinator');
       const relay = sub === 'note' ? relayed(actor) : FLAGS.relay !== undefined ? die('--relay applies to plan note') : null;
-      const message = pos.join(' ') || FLAGS.message || relay?.quote;
+      const message = textArg(pos) || FLAGS.message || relay?.quote;
       if (!message) die(`usage: atf plan ${sub} "<text>"${sub === 'note' ? ' [--kind info|question|decision|warning|checkpoint] [--for human] [--relay "<the human\'s words>"]' : ''}`);
       const kind = sub === 'reply' ? 'reply' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
       if (!NOTE_KINDS.includes(kind)) die(`--kind must be one of ${NOTE_KINDS.join(', ')}`);
@@ -2366,7 +2387,7 @@ const commands = {
       return out(q, renderQuestion(q, st));
     }
     if (sub === 'ask') {
-      const message = pos.join(' ') || FLAGS.message;
+      const message = textArg(pos) || FLAGS.message;
       if (!message) die('usage: atf question ask "<question>" [--for WHO] [--link raised-by:T7]...');
       if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('plan questions are asked by a coordinator or a person (as an agent: ask your coordinator, atf block <task> -m "…")');
       let id;
@@ -2383,7 +2404,7 @@ const commands = {
       const q = qOf(st, pos.shift());
       qid = q.id;
       const relay = relayed(actor);
-      const msg = pos.join(' ') || FLAGS.message || relay?.quote;
+      const msg = textArg(pos) || FLAGS.message || relay?.quote;
       const extra = relay ? { relayed: relay } : {};
       if (sub === 'answer') {
         if (!msg) die('usage: atf question answer Q1 "<answer>" [--relay "<their words>"]');
@@ -2563,7 +2584,7 @@ const commands = {
     const state = loadPlan(root, planId);
     if (['approve', 'change', 'note'].includes(sub)) {
       const t = requireTask(state, pos[1]);
-      const message = pos.slice(2).join(' ') || FLAGS.message || '';
+      const message = textArg(pos.slice(2)) || FLAGS.message || '';
       if (sub !== 'approve' && !message) die(`usage: atf feedback ${sub} <task> "<text>" [--file F --line N]`);
       items.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), task: t.id, action: sub, message, ...(FLAGS.file ? { file: FLAGS.file } : {}), ...(FLAGS.line ? { line: Number(FLAGS.line) } : {}), ts: new Date().toISOString() });
       writeDrafts(root, planId, actor.id, items);
@@ -2691,7 +2712,7 @@ const commands = {
 
   progress(pos) {
     const { root, planId, actor } = ctx();
-    const message = pos.slice(1).join(' ') || FLAGS.message;
+    const message = textArg(pos.slice(1)) || FLAGS.message;
     const data = {};
     if (message) data.message = message;
     if (FLAGS.pct !== undefined) {
@@ -2706,7 +2727,7 @@ const commands = {
   note(pos) {
     const { root, planId, actor } = ctx();
     const relay = relayed(actor);
-    const message = pos.slice(1).join(' ') || FLAGS.message || relay?.quote;
+    const message = textArg(pos.slice(1)) || FLAGS.message || relay?.quote;
     if (!message) die('note message required');
     const kind = FLAGS.kind || (relay ? 'decision' : 'info');
     if (!NOTE_KINDS.includes(kind)) die(`--kind must be one of ${NOTE_KINDS.join(', ')}`);
