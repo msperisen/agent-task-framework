@@ -13,6 +13,7 @@ import { pendingOf, remoteConfig, syncFailed } from './sync.mjs';
 import { docsSignature, syncShared } from './docsync.mjs';
 import { currentPerson } from './person.mjs';
 import { dirRemote } from './remotes/dir.mjs';
+import { backedUp, backupOn, backupRemote, backupSettings, backupTarget, fingerprint, keyHere, keyPerson } from './backup.mjs';
 
 const lockFile = () => path.join(path.dirname(registryPath()), 'sync.pid');
 const alive = (pid) => {
@@ -60,6 +61,7 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
   const actor = resolveActor({ id: 'human', role: 'human' }); // conflicts are noticed for this devpod's person
   let stopped = false;
   let pg = null; // ./remotes/postgres.mjs, loaded with the first Postgres plan
+  let bk = null; // backing up private plans (src/backup.mjs): {sig, target, remote}, one for all
 
   const run = async (e) => {
     if (stopped) return null;
@@ -137,12 +139,31 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
     l.wait = Math.min(l.wait * 2, maxRetryMs);
   };
 
-  // ---- the shared plans on this machine
+  // ---- backing up (docs/team-plans.md, Backing up a private plan): on, with the key here
+  const backingUp = async () => {
+    const to = backupSettings().to || 'postgres';
+    const key = backupOn() ? keyHere(to) : null;
+    const sig = key ? `${to}|${fingerprint(key)}` : null;
+    if (bk && bk.sig !== sig) bk.target.close(), (bk = null);
+    if (sig && !bk) {
+      try {
+        const target = await backupTarget(to, { person: keyPerson(to) }); // whose: as turned on
+        bk = { sig, to, target, remote: backupRemote(target, key) };
+      } catch (err) {
+        log(`backup: ${err.message}`);
+      }
+    }
+    return bk;
+  };
+
+  // ---- the shared plans on this machine, and the private ones backed up
   const scan = async () => {
     const seen = new Set();
-    // team mode off (src/team.mjs): nothing synced, nothing connected; looked at again each scan
+    // team mode off (src/team.mjs): no shared plan synced; looked at again each scan.
+    // Backing up is its own opt-in (atf backup on)
     const on = teamEnabled();
-    for (const root of on ? roots() : []) {
+    const b = await backingUp();
+    for (const root of on || b ? roots() : []) {
       let ids = [];
       try {
         // with a log, or shared and not fetched yet (only its remote.json)
@@ -151,8 +172,10 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
         continue;
       }
       for (const plan of ids) {
-        const cfg = remoteConfig(root, plan);
-        if (!cfg) continue;
+        const shared = remoteConfig(root, plan);
+        if (shared ? !on : !(b && backedUp(root, plan))) continue;
+        // a backed-up plan syncs as a shared one, through the encrypting remote
+        const cfg = shared ?? { kind: b.to.startsWith('dir:') ? 'dir' : 'postgres', backup: b.sig };
         // put away here (src/away.mjs): its stub only, nothing fetched until Continue
         if (fs.existsSync(path.join(root, 'plans', plan, 'away.json'))) continue;
         const key = `${root}#${plan}`;
@@ -163,7 +186,8 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
         if (e) unwatch(e);
         e = { root, plan, sig, cfg, running: null, again: false, last: 0 };
         try {
-          if (cfg.kind === 'dir') e.remote = dirRemote(cfg);
+          if (cfg.backup) e.remote = b.remote;
+          else if (cfg.kind === 'dir') e.remote = dirRemote(cfg);
           else if (cfg.kind === 'postgres') {
             pg ??= await import('./remotes/postgres.mjs');
             e.link = linkOf(cfg);
@@ -223,6 +247,7 @@ export function startSync({ log = () => {}, roots = () => knownRoots(), rescanMs
         clearTimeout(l.timer);
         l.conn?.close();
       }
+      bk?.target.close();
       if (lock) {
         try {
           if (Number(fs.readFileSync(lockFile(), 'utf8')) === process.pid) fs.rmSync(lockFile(), { force: true });

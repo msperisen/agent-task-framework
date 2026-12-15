@@ -381,6 +381,82 @@ event's person is you); Needs you, your tasks and notifications show a `human` i
 to its person, and the views name them. Live output, terminals and sessions stay local. The local plan
 is the synced copy from then on; the coordinator carries on. Sharing is not undone.
 
+### Backing up a private plan
+
+A devpod leaves nothing that cannot be recovered when the day ends: what matters is pushed,
+the rest is a risk taken. Code has git; a private plan's log and documents had no home off
+the devpod. Backing one up is their push (decided 2026-12-13; src/backup.mjs).
+
+- **Opt-in.** Off until its person turns it on: `atf backup on` (atf-web: Settings › Yours ›
+  Backup). Someone who never does sees nothing of it, no passphrase, no question. Once on,
+  every private plan is backed up, new ones too; one can be left out (`atf backup off
+  <plan>`, or Leave it out on its page: `plans/<id>/backup.json`). Shared plans are not
+  backed up (the team's database has them); agents and coordinators cannot turn it on, off,
+  restore or change the passphrase.
+- **A shared plan's sync, without the team.** `backupRemote(target, key)` is a remote for
+  src/sync.mjs and docsync (pull, push, blobs; `ownOnly`): the sync process backs up every
+  private plan that is not left out or put away, whenever backing up is on and the key is
+  here, team mode or not, through the same `syncShared` as a shared plan (sync.json; not
+  remote.json, which would make it shared). Two devpods with the same plan (after a restore,
+  the old one still alive) renumber and show conflicts as for a shared plan. `atf backup now
+  [--plan]` by hand; unreachable, nothing stops and the plan says since when it is not
+  backed up.
+- **What:** the log and the documents (the folder and recorded files). Not the scratch folder
+  (large, the likeliest to hold secrets), not task directories (code is git's). Nothing is
+  held back as a possible secret: only its person can read it.
+- **Targets.** Backing up is a layer above the remotes, as sharing is; the target is the
+  team's Postgres (`postgres`), `dir:<path>` is the tests'. A target says whether it
+  encrypts: the database does (every teammate can make themselves an admin of the server);
+  a GitLab project of the person's own would not need to.
+
+**Encrypted on the devpod.** Grants cannot keep an admin out; only what they cannot read
+stays private.
+
+- A random 256-bit data key encrypts everything (AES-256-GCM: a version byte, IV, tag,
+  ciphertext). The person's passphrase (12 characters or more, asked twice) locks it: scrypt
+  (N=2^15, r=8, p=1) with a random salt, then AES-256-GCM, so a wrong passphrase fails at
+  once. The server keeps the salt, the locked key and its fingerprint (an HMAC by the key),
+  so a devpod's key is checked without the passphrase. `atf backup passphrase` locks the
+  same key again (nothing re-encrypted); `atf_own_set_key` replaces only the locked key it
+  was given, for the same key.
+- On the devpod the unlocked key is in `~/.config/atf/backup.key` (mode 600, with whose it is
+  and where to), so backups run unattended; the passphrase is asked again only on a new
+  devpod. atf-web passes it to its server for that one call, never kept.
+- Names are HMACs under the key: the plan (`plan:<id>`), each event, each document (by its
+  sha256: unchanged documents are not sent twice, nobody can test whether you hold a known
+  file). An admin sees that you back up, how many plans, their sizes, when.
+- **No reset.** A lost passphrase cannot be recovered; with the devpod lost too, the backup is
+  lost. Accepted (2026-12-13); `atf backup on`, Settings and the README say so.
+
+**Private tables, through functions** (`atf team setup`): `atf_own_keys`, `atf_own_events`
+(person, plan HMAC, seq, id HMAC, ciphertext) and `atf_own_blobs`, with no grant at all, not
+even select; reached only through `security definer` functions that take the person from the
+login (`atf_person()`, `session_user`), never an argument: `atf_own_key`, `atf_own_set_key`,
+`atf_own_push` (strict as `atf_push_strict`), `atf_own_pull`, `atf_own_plans`,
+`atf_own_put_blob`, `atf_own_get_blob`. They keep backups out of everyone's lists; the
+encryption keeps them unread. Setup also revokes create on schema public from public. An
+older setup answers "run atf team setup's output again".
+
+**Restoring:** `atf backup restore` lists the backed-up plans (each log fetched, decrypted,
+folded: id, title, status, events), on a devpod without the key after the passphrase (which
+turns backing up on there); `atf backup restore <plan> | --all [--dir <folder>]` brings them
+back as private plans, in the folder or a new project in the projects folder, as joining a
+shared plan does (`syncShared` into an empty log). Refused when the plan is here already.
+Task directories come back with `atf workspace <task>`.
+
+**Put away and Continue** (src/away.mjs): a plan comes back from its home, a shared plan's
+remote or a private plan's backup (`openBackup`). A backed-up plan is backed up first, then
+put away as a shared one: its documents go, its log stays (read-only); refused while a change
+or a document is not backed up yet. Continue fetches the documents back; with backing up off
+or no key here it says so and the plan stays put away. Without backup, as before: its task
+directories only.
+
+**Where it shows:** `atf backup status` (on or off, where, whether the key here is the one
+there; per plan: backed up when, what is only here, left out); Settings › Yours › Backup (on,
+unlock a key from another devpod, off, change passphrase); a private plan's page, Backup
+(backed up when, or not since and why, left out; Leave it out / Back it up again). The plan
+data carries `backup` (planBackupState), sent with an unchanged plan too.
+
 ### Leaving, putting away, disk
 
 A shared plan lives in the database until it is closed. What a person needs is not to
@@ -638,6 +714,10 @@ Another person's coordinator of a shared plan runs under a name of its own
 
 ## To do
 
+- Backing up, not built yet: dropping a plan's backup (`atf_own_drop`; asked when a plan is
+  left out, done when a backed-up plan is shared, which today only stops it); `atf backup
+  status` naming branches with commits not pushed; Settings › Backup listing the plans and
+  their size; the backup in `atf plan show`.
 - A shared plan's sync on a real Azure server (`atf team check` first).
 - `atf plan new --share`: a plan created shared.
 - atf-web's task directories and "another devpod" diffs, seen in a browser (built and

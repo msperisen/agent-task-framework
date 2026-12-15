@@ -179,6 +179,13 @@ and a shared plan's documents, freed; first what it would do; read-only meanwhil
 `atf plan continue` brings it back, its open tasks' directories made again (a `.env` set
 aside moved back); atf-web lists those under Plans › Put away.
 
+Backing up your private plans (opt-in): `atf backup on` (atf-web: Settings › Yours › Backup)
+asks for a passphrase that locks the key their logs and documents are encrypted with on your
+devpod, for the team's database; the sync process backs them up from then on. A plan can be
+left out (`atf backup off <plan>`, or on its page); a backed-up plan is put away with its
+documents; `atf backup restore` brings them back on a new devpod. There is no reset: keep the
+passphrase in a password manager.
+
 Reviewing a task in `review`:
 
 ```sh

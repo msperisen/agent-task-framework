@@ -12,8 +12,9 @@
 //   .atf/plans/<id>/scratch/      kept: never shared, only this devpod has it
 //   (gone: docs/ and docsync.json, the documents: fetched again on Continue)
 //
-// A solo plan has nothing to fetch it back from: its folder stays (the log and documents
-// are small), only its task directories go. While put away a plan is read-only (looked at
+// A solo plan has nothing to fetch it back from, unless it is backed up (src/backup.mjs: then
+// as a shared plan): its folder stays (the log and documents are small), only its task
+// directories go. While put away a plan is read-only (looked at
 // as it was). Continue: a shared plan synced (what others did meanwhile, its documents),
 // the stub gone; a solo plan's stub gone. The sync process leaves a plan put away alone
 // (src/syncd.mjs).
@@ -26,6 +27,14 @@ import { syncShared, unsyncedDocs } from './docsync.mjs';
 import { call, daemonUp } from './sessions.mjs';
 import { remakeTaskDirs } from './workspace.mjs';
 import { takeInFoundQuietly } from './planrepos.mjs';
+import { openBackup } from './backup.mjs';
+
+// where a plan comes back from: a shared plan's remote, or a private plan's backup
+// (src/backup.mjs); null: nowhere, only this devpod has it
+async function homeOf(root, id) {
+  if (isShared(root, id)) return openRemote(remoteConfig(root, id));
+  return openBackup(root, id);
+}
 
 const awayFile = (root, id) => path.join(planDir(root, id), 'away.json');
 // what a shared plan's local copy loses: its documents (any size, any format); the rest
@@ -86,11 +95,21 @@ export async function putAwayReport(root, id, { cwds = processCwds(), syncFirst 
   takeInFoundQuietly(root, id, actor); // before any cleanup: what was cloned behind ATF's back is known (and synced)
   const st = loadPlan(root, id);
   const shared = isShared(root, id);
-  const r = { plan: id, title: st.title ?? st.meta?.title ?? id, shared, dirs: [], copy: 0, scratch: 0, blockers: [], freed: 0, synced: null };
+  let home = null;
+  let homeError = null;
+  try {
+    home = isAway(root, id) ? null : await homeOf(root, id);
+  } catch (e) {
+    homeError = e.message;
+  }
+  // a private plan backed up: what goes comes back from its backup, as a shared plan's does
+  const backedUp = !shared && !!home;
+  const r = { plan: id, title: st.title ?? st.meta?.title ?? id, shared, backedUp, dirs: [], copy: 0, scratch: 0, blockers: [], freed: 0, synced: homeError };
   if (isAway(root, id)) r.blockers.push('put away already (atf plan continue)');
-  if (shared && syncFirst) {
+  if (home && !syncFirst) home.close();
+  if (home && syncFirst) {
     try {
-      const { remote, close } = await openRemote(remoteConfig(root, id));
+      const { remote, close } = home;
       try {
         const s = await syncShared(root, id, remote, { id: 'human', role: 'human' });
         r.synced = s.ok ? true : s.error;
@@ -105,9 +124,9 @@ export async function putAwayReport(root, id, { cwds = processCwds(), syncFirst 
   for (const x of r.dirs) if (x.holds.length) r.blockers.push(`${x.task} (${x.name}): ${x.holds.join('; ')}`);
   const live = liveSessions(root, id);
   if (live.length) r.blockers.push(`running: ${live.map((s) => s.name).join(', ')} (stop ${live.length > 1 ? 'them' : 'it'} first)`);
-  if (shared) {
+  if (shared || backedUp) {
     const pending = pendingOf(root, id).length;
-    if (pending) r.blockers.push(`${pending} change${pending > 1 ? 's' : ''} not synced yet${typeof r.synced === 'string' ? ` (${r.synced})` : ''}: only this devpod has ${pending > 1 ? 'them' : 'it'}`);
+    if (pending) r.blockers.push(`${pending} change${pending > 1 ? 's' : ''} not ${backedUp ? 'backed up' : 'synced'} yet${typeof r.synced === 'string' ? ` (${r.synced})` : ''}: only this devpod has ${pending > 1 ? 'them' : 'it'}`);
     for (const d of unsyncedDocs(root, id)) r.blockers.push(`document ${d.path}: ${d.why}`);
     r.copy = sizeOfPlanCopy(planDir(root, id), new Set(fs.readdirSync(planDir(root, id)).filter((f) => !DROP.has(f))));
   }
@@ -132,9 +151,9 @@ export async function putAway(root, id, { cwds = processCwds(), person = null } 
     removed.push(x.task);
     if (d.keptAt) keptAt.push(d.keptAt);
   }
-  const stub = { at: new Date().toISOString(), title: r.title, shared: r.shared, person, dirs: removed, freed: r.freed };
+  const stub = { at: new Date().toISOString(), title: r.title, shared: r.shared, backedUp: r.backedUp, person, dirs: removed, freed: r.freed };
   fs.writeFileSync(awayFile(root, id), JSON.stringify(stub, null, 2));
-  if (r.shared) for (const f of DROP) fs.rmSync(path.join(planDir(root, id), f), { recursive: true, force: true });
+  if (r.shared || r.backedUp) for (const f of DROP) fs.rmSync(path.join(planDir(root, id), f), { recursive: true, force: true });
   return { ...r, done: true, removed, keptAt };
 }
 
@@ -150,9 +169,12 @@ export async function continuePlan(root, id, { actor = { id: 'human', role: 'hum
   if (!stub) throw new Error(`${id} is not put away here`);
   // writable again first (syncing writes conflicts, if any); put back if it fails
   fs.rmSync(awayFile(root, id), { force: true });
-  if (stub.shared || remoteConfig(root, id)) {
+  if (stub.shared || stub.backedUp || remoteConfig(root, id)) {
     try {
-      const { remote, close } = await openRemote(remoteConfig(root, id));
+      const home = await homeOf(root, id);
+      // its documents are in its backup: without it (off, or no key here) they cannot come back
+      if (!home) throw new Error(`${id}'s documents are in its backup: atf backup on (your passphrase on a new devpod), then continue`);
+      const { remote, close } = home;
       try {
         fs.mkdirSync(path.join(planDir(root, id), 'docs'), { recursive: true });
         const s = await syncShared(root, id, remote, actor, person); // what others did meanwhile, the documents

@@ -84,6 +84,7 @@ import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '..
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
 import { sharePlan, joinPlan, remoteFromArg } from '../src/share.mjs';
 import { teamEnabled, TEAM_OFF, teamSettings } from '../src/team.mjs';
+import { backedUp, backedUpPlans, backupOn, backupRemote, backupSettings, backupTarget, fingerprint, keyFile, keyHere, keyPerson, leftOut, restorePlan, newPassphrase, setBackupSettings, setLeftOut, turnOn } from '../src/backup.mjs';
 import { syncShared, recordedBlob, heldOf, shareAnyway } from '../src/docsync.mjs';
 import { heldSaid, scanMode, gitleaksVersion, scanPatterns } from '../src/secrets.mjs';
 import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
@@ -187,6 +188,15 @@ Setup / plans
                                         the connection, who you are there, LISTEN/NOTIFY, and
                                         how what you share is checked for secrets (gitleaks)
   atf team setup                        the SQL to run once per team (tables, atf_push)
+  atf backup [status] | on | off | passphrase
+                                        back up your private plans (opt-in): encrypted here
+                                        with your passphrase, to the team's database; no reset
+  atf backup restore [<plan> | --all] [--dir <folder>]
+                                        your backed-up plans (on a new devpod: your passphrase
+                                        first); one or all brought back as private plans
+  atf backup now [<plan>] | off <plan> | on <plan>
+                                        back up now (the sync process does it all along); a
+                                        plan left out, or taken in again
   atf conflict list [--all] | show <C> | resolve <C> [-m "…"]
                                         what two people changed at once while out of sync: both
                                         kept, shown to both; whoever checks it settles it
@@ -405,6 +415,16 @@ Global flags
   --json        machine-readable output
   --force       bypass transition/ownership checks
   --allow-secret  a shared plan: write it though it looks like a secret (it is none)
+
+Text from stdin
+  -m -, --relay -, --desc -, --goal -, --recommend -, or - as the text (atf plan ask -,
+  atf note T3 -, atf question answer Q2 -): the text read from stdin: several
+                lines of Markdown, nothing expanded by the shell:
+                  atf done T3 -m - <<'EOF'
+                  Login uses cookies now; tests pass.
+
+                  - \`src/auth.mjs\`: the session cookie
+                  EOF
 `;
 
 // ---------- args ----------
@@ -446,6 +466,41 @@ function parseArgs(argv) {
   }
   return { pos, flags };
 }
+/**
+ * A text flag given as `-` (-m -, --relay -, --desc -, --goal -, --recommend -) is read from
+ * stdin: several lines of Markdown passed through a quoted heredoc (<<'EOF'), with nothing
+ * expanded by the shell (backticks, $). One flag only: stdin is read once.
+ */
+const STDIN_FLAGS = ['message', 'relay', 'desc', 'goal', 'recommend'];
+let stdinTaken = null; // what read stdin already: it is read once
+const STDIN_READER = `let got = false; const b = [];
+process.stdin.on('data', (d) => ((got = true), b.push(d)));
+process.stdin.on('end', () => process.stdout.write(Buffer.concat(b), () => process.exit(0)));
+process.stdin.on('error', () => process.exit(4));
+setTimeout(() => got || process.exit(3), 2000);`;
+function readStdin(what) {
+  if (stdinTaken) die(`${what} and ${stdinTaken} both read stdin (-): only one can`);
+  stdinTaken = what;
+  // nothing piped in: refused, never taken as the text "-"
+  const how = `${what} reads the text from stdin, in the same command: a quoted heredoc (atf plan ask - <<'EOF', the text, EOF); or give the text itself`;
+  if (process.stdin.isTTY) die(`nothing came on stdin: ${how}`);
+  // read by a child with a time limit: a harness (pi, opencode, Copilot, …) may hand its
+  // commands a stdin that stays open with nothing in it; a plain read would wait forever.
+  // Nothing within 2 s: refused; once text comes, until its end (30 s at most).
+  const r = spawnSync(process.execPath, ['-e', STDIN_READER], { stdio: ['inherit', 'pipe', 'ignore'], timeout: 30000, maxBuffer: 16 << 20 });
+  if (r.status === 3) die(`nothing came on stdin within 2 seconds: ${how}`);
+  if (r.status !== 0) die(`${what}: stdin could not be read${r.error ? ` (${r.error.code ?? r.error.message})` : ''}`);
+  const text = r.stdout.toString('utf8').replace(/\s+$/, '');
+  if (!text.trim()) die(`nothing came on stdin: ${how}`);
+  return text;
+}
+function fromStdin(flags) {
+  const keys = STDIN_FLAGS.filter((k) => flags[k] === '-');
+  if (keys.length > 1) die(`only one flag can be read from stdin (-): ${keys.map((k) => `--${k}`).join(', ')}`);
+  if (keys.length) flags[keys[0]] = readStdin(`--${keys[0]} -`);
+}
+/** A message given as words (atf plan ask "<question>"): a lone `-` reads it from stdin, as `-m -` does. */
+const textArg = (words) => (words.length === 1 && words[0] === '-' ? readStdin('the text -') : words.join(' '));
 
 // ---------- output helpers ----------
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -509,6 +564,40 @@ let FLAGS;
 let ROOT = null; // the project ctx() found: who "you" are is asked there (git config)
 let VIEW = null; // the plan being shown: whether agents carry their person
 const meHere = () => currentPerson(ROOT ?? process.cwd());
+
+/**
+ * A secret asked for (a passphrase): typed without echo on a terminal; else the next line of
+ * stdin (piped, the tests).
+ */
+let stdinLines = null;
+async function askSecret(question) {
+  if (!process.stdin.isTTY) {
+    if (!stdinLines) {
+      const chunks = [];
+      for await (const c of process.stdin) chunks.push(c);
+      stdinLines = Buffer.concat(chunks).toString('utf8').split(/\r?\n/);
+    }
+    if (!stdinLines.length || (stdinLines.length === 1 && stdinLines[0] === '')) throw new Error('no passphrase given (stdin ended)');
+    return stdinLines.shift();
+  }
+  process.stderr.write(question);
+  return new Promise((res, rej) => {
+    const s = process.stdin;
+    s.setRawMode(true);
+    s.resume();
+    let got = '';
+    const done = (f) => (s.setRawMode(false), s.pause(), s.off('data', on), process.stderr.write('\n'), f());
+    const on = (b) => {
+      for (const ch of b.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') return done(() => res(got));
+        if (ch === '\u0003') return done(() => rej(new Error('cancelled')));
+        if (ch === '\u007f' || ch === '\b') got = got.slice(0, -1);
+        else got += ch;
+      }
+    };
+    s.on('data', on);
+  });
+}
 const view = (state) => (state && (VIEW = state), state);
 /**
  * An actor or person as shown: a person by email as their short name (greg), an agent
@@ -1714,7 +1803,7 @@ const commands = {
         const L = [
           `${r.done ? green('✓ put away') : r.blockers.length ? red('✗ stays') : yellow('· put away')} ${bold(planId)} ${dim(r.title ?? '')}`,
           ...r.dirs.map((x) => `  ${bold(x.task)} ${x.name} ${dim(`· ${x.status} · ${humanSize(x.size)}${x.kept.length ? ` · kept aside: ${x.kept.map((k) => k.path).join(', ')}` : ''}`)}`),
-          ...(r.shared ? [dim(`  its documents (in the database, fetched again on continue) · ${humanSize(r.copy ?? 0)}`)] : []),
+          ...(r.shared || r.backedUp ? [dim(`  its documents (${r.shared ? 'in the database' : 'in your backup'}, fetched again on continue) · ${humanSize(r.copy ?? 0)}`)] : []),
           dim('  read-only until continued (atf plan show still works)'),
           ...(r.scratch ? [dim(`  scratch kept (only this devpod has it) · ${humanSize(r.scratch)}`)] : []),
           ...r.blockers.map((b) => red(`  ${b}`)),
@@ -1751,7 +1840,7 @@ const commands = {
       return out(
         plans,
         plans
-          .map((p) => (p.away ? dim(`  ${p.id} ${p.title} · put away ${ago(p.away.at)}${p.away.shared ? ' (shared: fetched again on continue)' : ''} · atf plan continue ${p.id}`) : `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`))
+          .map((p) => (p.away ? dim(`  ${p.id} ${p.title} · put away ${ago(p.away.at)}${p.away.shared ? ' (shared: fetched again on continue)' : p.away.backedUp ? ' (backed up: its documents fetched again on continue)' : ''} · atf plan continue ${p.id}`) : `${p.current ? green('*') : ' '} ${bold(p.id)} ${p.title} ${dim(`${p.status} · ${Math.round(p.progress * 100)}% of ${p.total} · ${ago(p.updated_at)}`)}`))
           .join('\n') || 'no plans',
       );
     }
@@ -1806,7 +1895,7 @@ const commands = {
       // them alone; answered (or by their next note on the plan), dropped with a reason, or
       // replaced (--instead Q3: that one is dropped)
       const { root, planId, actor } = ctx();
-      const message = pos.join(' ') || FLAGS.message;
+      const message = textArg(pos) || FLAGS.message;
       if (!message) die('usage: atf plan ask "<question>" [--instead Q3]');
       if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('atf plan ask is the coordinator\'s (as an agent: atf block <task> --for human -m "…")');
       let id;
@@ -1826,7 +1915,7 @@ const commands = {
       const { root, planId, actor } = ctx();
       if (sub === 'reply' && actor.role !== 'coordinator') die('atf plan reply is for the coordinator');
       const relay = sub === 'note' ? relayed(actor) : FLAGS.relay !== undefined ? die('--relay applies to plan note') : null;
-      const message = pos.join(' ') || FLAGS.message || relay?.quote;
+      const message = textArg(pos) || FLAGS.message || relay?.quote;
       if (!message) die(`usage: atf plan ${sub} "<text>"${sub === 'note' ? ' [--kind info|question|decision|warning|checkpoint] [--for human] [--relay "<the human\'s words>"]' : ''}`);
       const kind = sub === 'reply' ? 'reply' : sub === 'checkpoint' ? 'checkpoint' : FLAGS.kind || (relay ? 'decision' : 'info');
       if (!NOTE_KINDS.includes(kind)) die(`--kind must be one of ${NOTE_KINDS.join(', ')}`);
@@ -2013,6 +2102,166 @@ const commands = {
     process.exit(0);
   },
 
+  async backup(pos) {
+    // backing up your private plans (docs/team-plans.md, src/backup.mjs): opt-in, encrypted
+    // here for the team's database; the passphrase is asked only when you turn it on
+    const sub = pos.shift() || 'status';
+    const agent = process.env.ATF_ROLE && process.env.ATF_ROLE !== 'human';
+    if (agent && ['on', 'off', 'passphrase', 'restore'].includes(sub)) die(`backing up, what is left out of it, and its passphrase are your person's own: they run atf backup ${sub} in their shell`);
+    const to = FLAGS.to || backupSettings().to || 'postgres';
+    const person = keyPerson(to) ?? currentPerson(process.cwd())?.email ?? null; // as turned on, else you here
+    const root = findRoot();
+    // a plan as named: its id, or its id without the random end when only one has it
+    const planHere = (name) => {
+      const ids = listPlanIds(root);
+      if (ids.includes(name)) return name;
+      const like = ids.filter((id) => id.replace(/-[0-9a-f]{4}$/, '') === name);
+      if (like.length === 1) return like[0];
+      die(like.length ? `${name}: more than one plan (${like.join(', ')}): name one by its id` : `no plan ${name} in this project (${root}): ${ids.length ? `its plans: ${ids.join(', ')}` : 'it has none'}`);
+    };
+    // a plan named: left out, or taken in again (its own backup.json)
+    if ((sub === 'on' || sub === 'off') && pos[0]) {
+      if (!root) die('not in an ATF project');
+      const id = planHere(pos[0]);
+      if (isShared(root, id)) die(`${id} is shared: the team's database holds it already, it is not backed up`);
+      setLeftOut(root, id, sub === 'off');
+      return out({ ok: true, plan: id, leftOut: sub === 'off' }, sub === 'off' ? `${id} is left out of backing up: nothing more of it goes (what is backed up stays)` : `${id} is backed up again${backupOn() ? '' : ' (when backing up is on: atf backup on)'}`);
+    }
+    if (sub === 'restore') {
+      // your backed-up plans on this devpod (a new one): listed by title; one, or --all,
+      // brought back as private plans; the passphrase first when the key is not here
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      try {
+        const rec = await target.getKey();
+        if (!rec) die('nothing is backed up: backing up was never turned on (atf backup on)');
+        let key = keyHere(to);
+        if (!key || fingerprint(key) !== rec.fingerprint) {
+          await turnOn(target, askSecret); // unlocks the key (asks for the passphrase), on from here
+          key = keyHere(to);
+        }
+        const plans = await backedUpPlans(target, key);
+        const here = (id) => (root && listPlanIds(root).includes(id) ? root : null);
+        const want = FLAGS.all ? plans.filter((x) => !here(x.id)) : pos[0] ? plans.filter((x) => x.id === pos[0]) : null;
+        if (!want) {
+          const rows = plans.map((x) => ({ ...x, here: !!here(x.id) }));
+          return out(
+            { ok: true, plans: rows },
+            rows.length
+              ? [bold('backed up') + dim(' (atf backup restore <plan> | --all [--dir <folder>])'), ...rows.map((x) => `  ${x.id}  ${x.title}${dim(` · ${x.status ?? '?'} · ${x.events} events${x.at ? ` · ${x.at}` : ''}`)}${x.here ? green(' · here') : ''}`)].join('\n')
+              : 'nothing backed up yet',
+          );
+        }
+        if (pos[0] && !want.length) die(`no backed-up plan ${pos[0]} (atf backup restore: the list)`);
+        const done = [];
+        for (const x of want) done.push(await restorePlan(target, key, { id: x.id, title: x.title, dir: FLAGS.dir ?? null, current: want.length === 1 }));
+        return out(
+          { ok: true, restored: done },
+          done.length
+            ? done.map((r) => `${r.title} (${r.id}) is back in ${r.dir}: its log and documents; backing it up goes on. Task directories come with \`atf workspace <task>\``).join('\n')
+            : 'all of them are here already',
+        );
+      } catch (e) {
+        die(e.message);
+      } finally {
+        await target.close();
+      }
+    }
+    if (sub === 'now') {
+      // the private plans here, synced now (the sync process does it all along)
+      if (!backupOn()) die('backing up is off: atf backup on');
+      const key = keyHere(to);
+      if (!key) die('no key on this devpod: atf backup on (asks for your passphrase)');
+      if (!root) die('not in an ATF project');
+      const named = FLAGS.plan || pos[0];
+      const ids = named ? [planHere(named)] : listPlanIds(root).filter((id) => backedUp(root, id));
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      const remote = backupRemote(target, key);
+      const res = [];
+      try {
+        for (const id of ids) {
+          if (!backedUp(root, id)) {
+            res.push({ plan: id, ok: false, error: isShared(root, id) ? 'shared: not backed up' : 'left out, or put away' });
+            continue;
+          }
+          const r = await syncShared(root, id, remote, resolveActor({ id: 'human', role: 'human' }), currentPerson(root));
+          res.push({ plan: id, ok: r.ok, pushed: r.pushed ?? 0, fetched: r.fetched ?? 0, error: r.error ?? null });
+        }
+      } finally {
+        await target.close();
+      }
+      return out({ ok: res.every((r) => r.ok), plans: res }, res.length ? res.map((r) => (r.ok ? `${r.plan}: backed up${r.pushed ? ` (${r.pushed} new)` : ''}${r.fetched ? `, ${r.fetched} from another devpod` : ''}` : red(`${r.plan}: ${r.error}`))).join('\n') : 'no private plan here to back up');
+    }
+    if (sub === 'on' || sub === 'passphrase') {
+      const target = await backupTarget(to, { person }).catch((e) => die(e.message));
+      try {
+        const r = sub === 'on' ? await turnOn(target, askSecret) : await newPassphrase(target, askSecret);
+        if (sub === 'passphrase') return out({ ok: true, ...r }, `a new passphrase for your backups (${r.where}): the same key, locked again; nothing re-encrypted`);
+        return out(
+          { ok: true, ...r, keyFile: keyFile() },
+          r.first
+            ? `backing up is on (${r.where}): your private plans' logs and documents, encrypted here; the key is kept in ${keyFile()} (only you can read it). There is no reset: a lost passphrase cannot be recovered, by ATF or by anyone; keep it in a password manager.`
+            : `backing up is on (${r.where}), with the key set up before; it is kept in ${keyFile()}`,
+        );
+      } catch (e) {
+        die(e.message);
+      } finally {
+        await target.close();
+      }
+    }
+    if (sub === 'off') {
+      // your private plans are no longer backed up; what is backed up stays, and the key here
+      // (on again: no passphrase)
+      setBackupSettings({ enabled: false });
+      return out({ ok: true, enabled: false }, 'backing up is off: nothing more goes; what is backed up stays (atf backup on again: no passphrase asked on this devpod)');
+    }
+    if (sub === 'status') {
+      const set = backupSettings();
+      const r = { enabled: set.enabled === true, to, keyHere: !!keyHere(to), keyThere: null, matches: null, error: null };
+      if (r.enabled || r.keyHere) {
+        const target = await backupTarget(to, { person }).catch((e) => ((r.error = e.message), null));
+        try {
+          const rec = target && (await target.getKey());
+          r.keyThere = target ? !!rec : null;
+          r.where = target?.where;
+          if (rec && r.keyHere) r.matches = fingerprint(keyHere(to)) === rec.fingerprint;
+        } catch (e) {
+          r.error = e.message;
+        } finally {
+          await target?.close();
+        }
+      }
+      const lines = [
+        r.enabled ? `${green('backing up is on')} (${r.where ?? to})` : `backing up is off${r.keyThere || r.keyHere ? ' (set up before: atf backup on)' : ' (atf backup on: your private plans, encrypted, to the team\'s database)'}`,
+        ...(r.error ? [red(`not reachable: ${r.error}`)] : []),
+        ...(r.matches === false ? [red('the key here is not the one there: atf backup on (asks for your passphrase)')] : []),
+        ...(r.enabled && !r.keyHere ? [yellow('no key on this devpod: atf backup on (asks for your passphrase)')] : []),
+      ];
+      // the private plans here: backed up up to when, what is still only here
+      const plans = root
+        ? listPlanIds(root)
+            .filter((id) => !isShared(root, id))
+            .map((id) => {
+              const st = syncState(root, id);
+              return { plan: id, backedUp: backedUp(root, id), leftOut: leftOut(root, id), at: st.at, pending: backedUp(root, id) ? pendingOf(root, id).length : null, error: st.error, since: st.since };
+            })
+        : [];
+      r.plans = plans;
+      if (r.enabled)
+        for (const x of plans)
+          lines.push(
+            x.leftOut
+              ? dim(`  ${x.plan}: left out`)
+              : !x.backedUp
+                ? dim(`  ${x.plan}: put away here`)
+                : x.error
+                  ? yellow(`  ${x.plan}: not backed up since ${x.since} (${x.error})${x.pending ? `; ${x.pending} only here` : ''}`)
+                  : `  ${x.plan}: ${x.at ? `backed up ${x.at}` : 'not yet'}${x.pending ? yellow(`; ${x.pending} only here`) : ''}`,
+          );
+      return out({ ok: true, ...r }, lines.join('\n'));
+    }
+    die('atf backup [status] | on [<plan>] [--to postgres] | off [<plan>] | now [--plan <id>] | restore [<plan> | --all] [--dir <folder>] | passphrase');
+  },
+
   async team(pos) {
     // the team's Postgres (docs/team-plans.md, Storage): [team] in your config
     const sub = pos.shift() || 'check';
@@ -2139,7 +2388,7 @@ const commands = {
       return out(q, renderQuestion(q, st));
     }
     if (sub === 'ask') {
-      const message = pos.join(' ') || FLAGS.message;
+      const message = textArg(pos) || FLAGS.message;
       if (!message) die('usage: atf question ask "<question>" [--for WHO] [--link raised-by:T7]...');
       if (!['coordinator', 'human'].includes(actor.role) && !FLAGS.force) die('plan questions are asked by a coordinator or a person (as an agent: ask your coordinator, atf block <task> -m "…")');
       let id;
@@ -2156,7 +2405,7 @@ const commands = {
       const q = qOf(st, pos.shift());
       qid = q.id;
       const relay = relayed(actor);
-      const msg = pos.join(' ') || FLAGS.message || relay?.quote;
+      const msg = textArg(pos) || FLAGS.message || relay?.quote;
       const extra = relay ? { relayed: relay } : {};
       if (sub === 'answer') {
         if (!msg) die('usage: atf question answer Q1 "<answer>" [--relay "<their words>"]');
@@ -2336,7 +2585,7 @@ const commands = {
     const state = loadPlan(root, planId);
     if (['approve', 'change', 'note'].includes(sub)) {
       const t = requireTask(state, pos[1]);
-      const message = pos.slice(2).join(' ') || FLAGS.message || '';
+      const message = textArg(pos.slice(2)) || FLAGS.message || '';
       if (sub !== 'approve' && !message) die(`usage: atf feedback ${sub} <task> "<text>" [--file F --line N]`);
       items.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), task: t.id, action: sub, message, ...(FLAGS.file ? { file: FLAGS.file } : {}), ...(FLAGS.line ? { line: Number(FLAGS.line) } : {}), ts: new Date().toISOString() });
       writeDrafts(root, planId, actor.id, items);
@@ -2464,7 +2713,7 @@ const commands = {
 
   progress(pos) {
     const { root, planId, actor } = ctx();
-    const message = pos.slice(1).join(' ') || FLAGS.message;
+    const message = textArg(pos.slice(1)) || FLAGS.message;
     const data = {};
     if (message) data.message = message;
     if (FLAGS.pct !== undefined) {
@@ -2479,7 +2728,7 @@ const commands = {
   note(pos) {
     const { root, planId, actor } = ctx();
     const relay = relayed(actor);
-    const message = pos.slice(1).join(' ') || FLAGS.message || relay?.quote;
+    const message = textArg(pos.slice(1)) || FLAGS.message || relay?.quote;
     if (!message) die('note message required');
     const kind = FLAGS.kind || (relay ? 'decision' : 'info');
     if (!NOTE_KINDS.includes(kind)) die(`--kind must be one of ${NOTE_KINDS.join(', ')}`);
@@ -3244,6 +3493,7 @@ try {
   }
   const { pos, flags } = parseArgs(process.argv.slice(2));
   FLAGS = flags;
+  fromStdin(flags);
   // a shared plan's events are checked for secrets (src/secrets.mjs): not one, written anyway
   if (flags['allow-secret']) process.env.ATF_ALLOW_SECRET = '1';
   const cmd = pos.shift();

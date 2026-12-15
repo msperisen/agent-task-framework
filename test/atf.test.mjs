@@ -1,5 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,6 +125,39 @@ test('findCycles', () => {
     ev(3, 'task.updated', 'B', { deps: ['A'] }),
   ]);
   assert.equal(findCycles(s).length, 1);
+});
+
+test('cli: a text flag given as - is read from stdin (several lines, nothing expanded)', async () => {
+  const { dir, env, runFail } = sandbox();
+  const withIn = (args, input) => JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd: dir, env, input }).toString());
+  const msg = 'Login uses cookies now.\n\n- `src/auth.mjs`: the cookie\n- $HOME stays as written\n\n```sh\nnpm test\n```';
+  withIn(['add', 'one', '--desc', '-'], 'First line.\n\nSecond paragraph.\n');
+  withIn(['start', 'T1'], '');
+  withIn(['done', 'T1', '-m', '-'], `${msg}\n\n`);
+  const t = JSON.parse(execFileSync('node', [ATF, 'show', 'T1', '--json'], { cwd: dir, env }).toString());
+  assert.equal(t.description ?? t.task?.description, 'First line.\n\nSecond paragraph.');
+  assert.ok(JSON.stringify(t).includes(JSON.stringify(msg).slice(1, -1)), 'the message kept as written (trailing blank lines dropped)');
+  // - in place of the text: the question, the note read from stdin (not the text "-")
+  withIn(['plan', 'ask', '-'], 'Which database?\n\n- SQLite\n- Postgres\n');
+  withIn(['note', 'T1', '-'], 'A note.\n\nTwo paragraphs.');
+  const log = fs.readFileSync(path.join(dir, '.atf', 'plans', fs.readFileSync(path.join(dir, '.atf', 'current'), 'utf8').trim(), 'events.jsonl'), 'utf8');
+  assert.ok(log.includes(JSON.stringify('Which database?\n\n- SQLite\n- Postgres')) && log.includes(JSON.stringify('A note.\n\nTwo paragraphs.')));
+  assert.ok(!log.includes('"message":"-"'), 'never the text "-"');
+  assert.match(runFail(['note', 'T1', '-m', '-']).error, /nothing came on stdin/);
+  assert.match(runFail(['plan', 'ask', '-']).error, /nothing came on stdin: the text - reads the text from stdin, in the same command/);
+  assert.match(runFail(['plan', 'update', '--desc', '-', '--goal', '-']).error, /only one flag/);
+  // a harness's stdin that stays open with nothing in it: refused after 2 s, never a hang
+  const t0 = Date.now();
+  const r = await new Promise((res) => {
+    const ch = spawn('node', [ATF, 'plan', 'ask', '-', '--json'], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    ch.stdout.on('data', (d) => (out += d));
+    const kill = setTimeout(() => ch.kill(), 15000);
+    ch.on('exit', (code) => (clearTimeout(kill), ch.stdin.destroy(), res({ code, out })));
+  });
+  assert.equal(r.code, 1);
+  assert.match(JSON.parse(r.out).error, /nothing came on stdin within 2 seconds/);
+  assert.ok(Date.now() - t0 < 10000);
 });
 
 test('cli: transitions, ownership, required messages', () => {
@@ -4830,6 +4864,343 @@ test('Postgres: each devpod\'s sync process pushes writes at once and gets other
     assert.deepEqual([...fs.readFileSync(there)], [...bin]);
   } finally {
     for (const s of syncs) await s.stop();
+    await pg.stop();
+  }
+});
+
+test('backing up: opt-in, a passphrase locks a random key; a new devpod unlocks it; a new passphrase locks the same key; only the person turns it on', async () => {
+  const { seal, unseal, nameOf, newKey, unlockKey, lockKey, fingerprint } = await import('../src/backup.mjs');
+  // the encryption: what was sealed comes back; changed, or another key: refused
+  const k = Buffer.alloc(32, 7);
+  const box = seal(k, Buffer.from('the plan'));
+  assert.equal(unseal(k, box).toString(), 'the plan');
+  assert.notEqual(seal(k, Buffer.from('the plan')).toString('hex'), box.toString('hex'), 'a new nonce each time');
+  const bent = Buffer.from(box);
+  bent[bent.length - 1] ^= 1;
+  assert.throws(() => unseal(k, bent));
+  assert.throws(() => unseal(Buffer.alloc(32, 8), box));
+  assert.equal(nameOf(k, 'T-plan'), nameOf(k, 'T-plan'), 'a name: the same on any devpod');
+  assert.notEqual(nameOf(k, 'T-plan'), nameOf(Buffer.alloc(32, 8), 'T-plan'));
+  const made = newKey('correct horse battery');
+  assert.deepEqual(unlockKey('correct horse battery', made.rec), made.key);
+  assert.throws(() => unlockKey('wrong horse battery', made.rec), /wrong passphrase/);
+  const again = lockKey('new words for it', made.key);
+  assert.equal(again.fingerprint, made.rec.fingerprint, 'a new passphrase: the same key');
+  assert.equal(fingerprint(made.key), made.rec.fingerprint);
+
+  // the command line, against a folder (the tests' target)
+  const s = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: s.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: s.dir });
+  const remote = path.join(s.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const human = { ...s.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const devpod2 = { ...human, XDG_CONFIG_HOME: path.join(s.dir, 'xdg-2') };
+  const devpod3 = { ...human, XDG_CONFIG_HOME: path.join(s.dir, 'xdg-3') };
+  const atf = (args, input, env = human) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd: s.dir, env, input: input ?? '' });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  // off until turned on: nothing asked, nothing there
+  assert.deepEqual([atf(['status', '--to', to]).enabled, fs.existsSync(path.join(remote, 'own'))], [false, false]);
+  assert.match(atf(['on', '--to', to], 'too short\ntoo short\n').err, /at least 12/);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\nsomething else\n').err, /not the same/);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n', s.env).err, /your person's own/, 'not an agent\'s, not a coordinator\'s');
+  const on = atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n');
+  assert.deepEqual([on.code, on.first], [0, true]);
+  const keyFile = path.join(s.dir, 'xdg-config', 'atf', 'backup.key');
+  assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600, 'only you read the key here');
+  const keyOf = (f) => JSON.parse(fs.readFileSync(f, 'utf8')).key;
+  const there = fs.readFileSync(path.join(remote, 'own', 'lea@example.test', 'key.json'), 'utf8');
+  assert.ok(!there.includes(keyOf(keyFile)), 'the key is not there, only locked');
+  assert.deepEqual([atf(['status']).enabled, atf(['status']).matches], [true, true]);
+  // a new devpod: the passphrase unlocks the same key
+  assert.match(atf(['on', '--to', to], 'not the passphrase\n', devpod2).err, /wrong passphrase/);
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\n', devpod2).first, false);
+  assert.equal(keyOf(path.join(s.dir, 'xdg-2', 'atf', 'backup.key')), keyOf(keyFile));
+  // a new passphrase: the old one no longer unlocks; devpods with the key go on, unasked
+  assert.equal(atf(['passphrase'], 'correct horse battery\nnew words for it\nnew words for it\n').code, 0);
+  assert.equal(atf(['status'], '', devpod2).matches, true);
+  assert.match(atf(['on', '--to', to], 'correct horse battery\n', devpod3).err, /wrong passphrase/);
+  assert.equal(atf(['on', '--to', to], 'new words for it\n', devpod3).code, 0);
+  // off: nothing more goes; on again here asks nothing
+  assert.equal(atf(['off']).enabled, false);
+  assert.equal(atf(['on', '--to', to], '').first, false);
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('backing up a private plan: its log and documents synced encrypted, as a shared plan\'s; left out, shared: not; the same plan on two devpods: renumbered, not forked', async () => {
+  const { backupRemote, backupTarget } = await import('../src/backup.mjs');
+  const { startSync } = await import('../src/syncd.mjs');
+  const { syncState } = await import('../src/sync.mjs');
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '', env = human, cwd = a.dir) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd, env, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  a.run(['add', 'A secret-sounding task title']);
+  assert.match(atf(['now']).err, /backing up is off/, 'nothing goes until it is on');
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  const now = atf(['now']);
+  assert.deepEqual(now.plans.map((p) => [p.plan, p.ok, p.pushed > 0]), [[plan, true, true]]);
+  // on the target: no plan id, no title, no event in the clear
+  const files = execFileSync('find', [remote, '-type', 'f']).toString().trim().split('\n');
+  const stored = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  assert.ok(!files.some((f) => f.includes(plan)), 'the plan is not named by its id');
+  for (const x of [plan, 'secret-sounding', 'task.created']) assert.ok(!stored.includes(x), `no ${x} in what is stored`);
+  // what is there, decrypted with the key: the plan's log
+  const key = Buffer.from(JSON.parse(fs.readFileSync(path.join(a.dir, 'xdg-config', 'atf', 'backup.key'), 'utf8')).key, 'base64');
+  const target = await backupTarget(to, { person: 'lea@example.test' });
+  const back = await backupRemote(target, key).pull(plan, 0);
+  const local = fs.readFileSync(path.join(rootA, 'plans', plan, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(back.map((e) => [e.seq, e.id]), local.map((e) => [e.seq, e.id]));
+  assert.equal(atf(['status']).plans.find((p) => p.plan === plan).pending, 0);
+  // the sync process: a write here goes at once
+  // the sync process runs here: with the sandbox's settings (its [backup], its key)
+  const xdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = a.env.XDG_CONFIG_HOME;
+  const sync = startSync({ lock: false, roots: () => [rootA], dirPollMs: 200 });
+  try {
+    await sync.ready;
+    assert.equal(sync.entries.size, 1, 'the private plan, backed up');
+    a.run(['add', 'Written while syncing']);
+    const until = async (f, ms = 10_000) => {
+      for (const t0 = Date.now(); Date.now() - t0 < ms; await new Promise((r) => setTimeout(r, 100))) if (await f()) return true;
+      return false;
+    };
+    assert.ok(await until(async () => (await backupRemote(target, key).pull(plan, 0)).some((e) => e.data?.title === 'Written while syncing')), 'pushed by the sync process');
+    assert.ok(await until(() => syncState(rootA, plan).synced === local.length + 1));
+  } finally {
+    await sync.stop();
+    if (xdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = xdg;
+  }
+  // left out: nothing more of it goes; taken in again: it does
+  assert.equal(atf(['off', plan]).leftOut, true);
+  a.run(['add', 'Not backed up']);
+  assert.deepEqual(atf(['now']).plans, []);
+  assert.equal(atf(['status']).plans.find((p) => p.plan === plan).leftOut, true);
+  assert.equal(atf(['on', plan]).leftOut, false);
+  assert.equal(atf(['now']).plans[0].pushed, 1);
+  // the same plan on a second devpod (as a restore will make it): both write while apart
+  const b = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: b.dir });
+  const rootB = path.join(b.dir, '.atf');
+  fs.cpSync(path.join(rootA, 'plans', plan), path.join(rootB, 'plans', plan), { recursive: true });
+  const humanB = { ...b.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\n', humanB, b.dir).code, 0);
+  a.run(['add', 'On devpod A', '--plan', plan]);
+  b.run(['add', 'On devpod B', '--plan', plan]);
+  assert.equal(atf(['now', '--plan', plan]).plans[0].ok, true);
+  // a plan named by its id without the random end, or as a word; one not here is said so
+  assert.equal(atf(['now', plan.replace(/-[0-9a-f]{4}$/, '')]).plans[0].plan, plan);
+  assert.match(atf(['now', '--plan', 'no-such-plan']).err, /no plan no-such-plan in this project/);
+  const nb = atf(['now', '--plan', plan], '', humanB, b.dir);
+  assert.equal(nb.plans[0].ok, true);
+  assert.equal(nb.plans[0].fetched, 1, 'B got A\'s');
+  atf(['now', '--plan', plan]);
+  const tasks = (dir) => JSON.parse(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan, '--json'], { cwd: dir, env: human }).toString()).tasks;
+  const ta = tasks(a.dir);
+  const tb = tasks(b.dir);
+  assert.deepEqual(Object.keys(ta).sort(), Object.keys(tb).sort(), 'one plan, not two');
+  const titles = Object.values(ta).map((t) => t.title);
+  assert.ok(titles.includes('On devpod A') && titles.includes('On devpod B'), 'both kept: one renumbered');
+  // documents: encrypted under a name of their own, on the other devpod written into its
+  // folder; what a shared plan would hold back as a secret is backed up (only its person reads it)
+  const docsA = path.join(rootA, 'plans', plan, 'docs');
+  const docsB = path.join(rootB, 'plans', plan, 'docs');
+  fs.mkdirSync(path.join(docsA, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(docsA, 'notes', 'design.md'), '# The fee rules\nlate after 30 days\n');
+  fs.writeFileSync(path.join(docsA, 'keys.txt'), 'aws: AKIAZ7Q3M4N5P6R8T2VW\n');
+  assert.equal(atf(['now', '--plan', plan]).plans[0].ok, true);
+  const blobs = fs.readdirSync(path.join(remote, 'own', 'lea@example.test', 'blobs'));
+  assert.equal(blobs.length, 2);
+  const shas = ['# The fee rules\nlate after 30 days\n', 'aws: AKIAZ7Q3M4N5P6R8T2VW\n'].map((x) => crypto.createHash('sha256').update(x).digest('hex'));
+  assert.ok(!blobs.some((b) => shas.includes(b)), 'not named by their sha256');
+  const inBlobs = blobs.map((b) => fs.readFileSync(path.join(remote, 'own', 'lea@example.test', 'blobs', b), 'latin1')).join('');
+  assert.ok(!inBlobs.includes('fee rules') && !inBlobs.includes('AKIA'), 'encrypted');
+  assert.equal(atf(['now', '--plan', plan], '', humanB, b.dir).plans[0].ok, true);
+  assert.equal(fs.readFileSync(path.join(docsB, 'notes', 'design.md'), 'utf8'), '# The fee rules\nlate after 30 days\n');
+  assert.equal(fs.readFileSync(path.join(docsB, 'keys.txt'), 'utf8'), 'aws: AKIAZ7Q3M4N5P6R8T2VW\n', 'not held back');
+  target.close();
+  fs.rmSync(a.dir, { recursive: true, force: true });
+  fs.rmSync(b.dir, { recursive: true, force: true });
+});
+
+test('restoring backed-up plans on a new devpod: listed by title after the passphrase, brought back with log and documents, backed up on from there', async () => {
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const to = `dir:${remote}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '', env = human, cwd = a.dir) => {
+    const r = spawnSync('node', [ATF, 'backup', ...args, '--json'], { cwd, env, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  a.run(['add', 'Fee rules']);
+  a.run(['plan', 'update', '--title', 'Late fees']);
+  fs.mkdirSync(path.join(rootA, 'plans', plan, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(rootA, 'plans', plan, 'docs', 'design.md'), 'late after 30 days\n');
+  assert.equal(atf(['on', '--to', to], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  assert.equal(atf(['now']).plans[0].ok, true);
+
+  // a new devpod: nothing of it here, not even the key
+  const b = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-test-'));
+  fs.writeFileSync(path.join(b, '.gitconfig'), '[user]\n\temail = lea@example.test\n');
+  const envB = { ...human, XDG_CONFIG_HOME: path.join(b, 'xdg'), GIT_CONFIG_GLOBAL: path.join(b, '.gitconfig'), ATF_REGISTRY: path.join(b, 'registry.json') };
+  const restore = (args, input = '') => atf(['restore', '--to', to, ...args], input, envB, b);
+  assert.match(restore([], 'not the passphrase\n').err, /wrong passphrase/);
+  assert.match(atf(['restore', '--to', to], 'correct horse battery\n', { ...envB, ATF_ROLE: 'coordinator' }, b).err, /your person's own/);
+  const listed = restore([], 'correct horse battery\n');
+  assert.deepEqual(listed.plans.map((x) => [x.id, x.title, x.here]), [[plan, 'Late fees', false]], 'by its title now, not as created');
+  assert.equal(atf(['status'], '', envB, b).enabled, true, 'the passphrase turned it on here');
+  assert.match(restore(['no-such-plan']).err, /no backed-up plan/);
+  const proj = path.join(b, 'work');
+  const r = restore([plan, '--dir', proj]);
+  assert.deepEqual([r.code, r.restored[0].dir], [0, proj]);
+  const show = (cwd, env) => JSON.parse(execFileSync('node', [ATF, 'plan', 'show', '--plan', plan, '--json'], { cwd, env }).toString());
+  const st = show(proj, envB);
+  assert.deepEqual([st.title, Object.values(st.tasks).map((t) => t.title)], ['Late fees', ['Fee rules']]);
+  assert.equal(fs.readFileSync(path.join(proj, '.atf', 'plans', plan, 'docs', 'design.md'), 'utf8'), 'late after 30 days\n');
+  assert.match(restore([plan, '--dir', proj]).err, /here already/);
+  // backed up on from there: B writes, A gets it
+  execFileSync('node', [ATF, 'add', 'Written on B', '--plan', plan, '--json'], { cwd: proj, env: envB });
+  assert.equal(atf(['now', '--plan', plan], '', envB, proj).plans[0].pushed, 1);
+  assert.equal(atf(['now', '--plan', plan]).plans[0].fetched, 1);
+  assert.ok(Object.values(show(a.dir, human).tasks).some((t) => t.title === 'Written on B'));
+  fs.rmSync(a.dir, { recursive: true, force: true });
+  fs.rmSync(b, { recursive: true, force: true });
+});
+
+test('a backed-up private plan is put away as a shared one: its documents go, Continue fetches them back; refused while something is only here', async () => {
+  const a = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: a.dir });
+  execFileSync('git', ['config', 'user.email', 'lea@example.test'], { cwd: a.dir });
+  const remote = path.join(a.dir, 'backups');
+  fs.mkdirSync(remote);
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ...a.env, ATF_ROLE: 'human', ATF_ACTOR: 'human' };
+  const atf = (args, input = '') => {
+    const r = spawnSync('node', [ATF, ...args, '--json'], { cwd: a.dir, env: human, input });
+    const j = JSON.parse(r.stdout.toString() || '{}');
+    return { code: r.status, ...j, err: j.error ?? r.stderr.toString() };
+  };
+  const docs = path.join(rootA, 'plans', plan, 'docs');
+  fs.mkdirSync(docs, { recursive: true });
+  fs.writeFileSync(path.join(docs, 'design.md'), 'late after 30 days\n');
+  // not backed up: as before, only its task directories would go
+  assert.equal(atf(['plan', 'away', plan]).backedUp, false);
+  assert.equal(atf(['backup', 'on', '--to', `dir:${remote}`], 'correct horse battery\ncorrect horse battery\n').code, 0);
+  // the backup out of reach, something only here: refused
+  fs.renameSync(remote, `${remote}.gone`);
+  const no = atf(['plan', 'away', plan, '--yes']);
+  assert.notEqual(no.code, 0);
+  assert.match(no.blockers.join(' '), /not backed up yet \(not reachable/);
+  assert.ok(fs.existsSync(path.join(docs, 'design.md')), 'nothing removed');
+  fs.renameSync(`${remote}.gone`, remote);
+  // reachable: backed up first, then put away, its documents too
+  const r = atf(['plan', 'away', plan, '--yes']);
+  assert.deepEqual([r.code, r.done, r.backedUp, r.blockers], [0, true, true, []]);
+  assert.ok(!fs.existsSync(docs), 'its documents went');
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'events.jsonl')), 'its log stays: read-only');
+  assert.equal(atf(['add', 'While away', '--plan', plan]).code, 1, 'read-only');
+  // continue: the documents back from the backup
+  const c = atf(['plan', 'continue', plan]);
+  assert.equal(c.code, 0);
+  assert.equal(fs.readFileSync(path.join(docs, 'design.md'), 'utf8'), 'late after 30 days\n');
+  // put away again, then backing up off: continuing says where its documents are
+  assert.equal(atf(['plan', 'away', plan, '--yes']).done, true);
+  atf(['backup', 'off']);
+  assert.match(atf(['plan', 'continue', plan]).err, /in its backup: atf backup on/);
+  assert.ok(fs.existsSync(path.join(rootA, 'plans', plan, 'away.json')), 'still put away');
+  atf(['backup', 'on']);
+  assert.equal(atf(['plan', 'continue', plan]).code, 0);
+  assert.ok(fs.existsSync(path.join(docs, 'design.md')));
+  fs.rmSync(a.dir, { recursive: true, force: true });
+});
+
+test('Postgres: backups are in tables nobody may read; only the functions reach them, each person their own', async (t) => {
+  const { startPg } = await import('./pg-server.mjs');
+  const pg = await startPg();
+  if (!pg) return t.skip('no PostgreSQL to run (Homebrew postgresql@16, or $ATF_TEST_PG_BIN)');
+  const { schemaSql } = await import('../src/remotes/postgres.mjs');
+  const { backupTarget, newKey, lockKey, unlockKey } = await import('../src/backup.mjs');
+  const targets = [];
+  try {
+    pg.psql(schemaSql());
+    pg.psql(schemaSql()); // safe to run again
+    pg.psql(`create role lea login password 'lea-pw'; create role greg login password 'greg-pw'; grant atf_team to lea, greg;
+      insert into atf_people values ('lea', 'lea@example.test', 'Lea'), ('greg', 'greg@example.test', 'Greg');`);
+    const as = async (user) => {
+      const x = await backupTarget('postgres', { pg: { host: '127.0.0.1', port: pg.port, database: 'postgres', user, ssl: 'require', token_command: `echo ${user}-pw` } });
+      targets.push(x);
+      return x;
+    };
+    const lea = await as('lea');
+    const greg = await as('greg');
+    assert.equal(await lea.getKey(), null, 'never set up');
+    const made = newKey('correct horse battery');
+    assert.equal(await lea.setKey(made.rec, null), true);
+    assert.equal(await lea.setKey(newKey('another one here').rec, null), false, 'set up once: not over it');
+    assert.deepEqual(unlockKey('correct horse battery', await lea.getKey()), made.key);
+    assert.equal(await greg.getKey(), null, 'Greg gets his own, not Lea\'s');
+    // a new passphrase: over the one it was, for the same key only
+    const re = lockKey('new words for it', made.key);
+    assert.equal(await lea.setKey(re, Buffer.from('not it')), false);
+    assert.equal(await lea.setKey(lockKey('new words for it', Buffer.alloc(32, 1)), made.rec.locked), false, 'another key: refused');
+    assert.equal(await lea.setKey(re, made.rec.locked), true);
+    assert.deepEqual(unlockKey('new words for it', await lea.getKey()), made.key);
+    const denied = (sql, user) => assert.throws(() => pg.psql(sql, user, `${user}-pw`), /permission denied/, sql);
+    // a plan's log through the functions: encrypted, numbered, each person's own
+    const { backupRemote } = await import('../src/backup.mjs');
+    const ev = (id, title) => ({ id, ts: new Date().toISOString(), plan: 'my-plan', type: 'task.created', task: id, actor: { id: 'human' }, data: { title } });
+    const r = backupRemote(lea, made.key);
+    const first = await r.push('my-plan', [ev('e1', 'One'), ev('e2', 'Two')], 0, { strict: true });
+    assert.deepEqual(first.map((x) => x.seq), [1, 2]);
+    assert.deepEqual((await r.push('my-plan', [ev('e2', 'Two'), ev('e3', 'Three')], 2, { strict: true })).map((x) => x.seq), [2, 3], 'a push repeated keeps its number');
+    assert.equal(await r.push('my-plan', [ev('e4', 'Four')], 1, { strict: true }), null, 'strict: something was pushed since');
+    assert.deepEqual((await r.pull('my-plan', 1)).map((e) => [e.seq, e.id, e.data.title]), [[2, 'e2', 'Two'], [3, 'e3', 'Three']]);
+    assert.deepEqual(await backupRemote(greg, made.key).pull('my-plan', 0), [], 'Greg reaches only his own, even with the key');
+    const { backedUpPlans } = await import('../src/backup.mjs');
+    assert.deepEqual((await backedUpPlans(lea, made.key)).map((x) => [x.id, x.events]), [['my-plan', 3]], 'listed for restoring');
+    assert.deepEqual(await backedUpPlans(greg, made.key), []);
+    const raw = pg.psql("select plan || ' ' || encode(data, 'escape') from atf_own_events");
+    assert.ok(!raw.includes('my-plan') && !raw.includes('Three') && !raw.includes('task.created'), 'an admin sees no plan, no title');
+    // documents: encrypted under an HMAC of their sha, each person's own
+    await r.putBlob('ab'.repeat(32), Buffer.from('the fee rules'));
+    await r.putBlob('ab'.repeat(32), Buffer.from('the fee rules')); // again: nothing changes
+    assert.equal((await r.getBlob('ab'.repeat(32))).toString(), 'the fee rules');
+    assert.equal(await backupRemote(greg, made.key).getBlob('ab'.repeat(32)), null, 'not Greg\'s');
+    const blobRows = pg.psql("select id || ' ' || encode(data, 'escape') from atf_own_blobs");
+    assert.ok(!blobRows.includes('ab'.repeat(32)) && !blobRows.includes('fee rules'), 'an admin sees no sha, no content');
+    denied('select * from atf_own_blobs', 'greg');
+    // the tables themselves: nobody in the team reads or writes them, nor makes objects in public
+    denied('select * from atf_own_events', 'greg');
+    denied('select * from atf_own_events', 'lea');
+    denied('select * from atf_own_keys', 'greg');
+    denied("insert into atf_own_keys values ('lea@example.test', '', '', '{}', 'x')", 'greg');
+    denied('create function public.atf_person() returns text language sql as $$ select 1::text $$', 'greg');
+    denied('create table public.mine (x int)', 'greg');
+  } finally {
+    for (const x of targets) await x.close();
     await pg.stop();
   }
 });

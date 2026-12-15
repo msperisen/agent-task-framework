@@ -35,6 +35,9 @@
 //   GET  /api/disk          a plan's task directories here: size, whether each can go (src/disk.mjs)
 //   POST /api/disk/remove   {root, plan, tasks | canGo}: removed, only what can be rebuilt
 //   POST /api/repos/add     {root, plan, repo, why?}: the plan uses it (src/planrepos.mjs)
+//   GET  /api/backup        backing up your private plans (src/backup.mjs): on, where, the key
+//   POST /api/backup        {action: on {passphrase, again} | off | passphrase {current, next,
+//                           again} | plan {root, plan, off}}: the person's own (atf-web is theirs)
 //   GET  /api/leave         {root, plan}: what leaving the shared plan would do (src/leave.mjs)
 //   POST /api/leave         {root, plan, settle: {tasks, questions}}: left, synced, removed here
 //   GET  /api/handover      {root, plan, at}: what handing the plan's own clone over would do
@@ -74,6 +77,7 @@ import { attentionOf, liveAgent } from '../../src/attention.mjs';
 import { humanAction, humanActor, ACTIONS, saveCoordinatorHarness } from '../../src/actions.mjs';
 import { addPlanRepo, ownClonesOf, takeInFoundQuietly } from '../../src/planrepos.mjs';
 import { leavePlan, leaveReport } from '../../src/leave.mjs';
+import { answersOf, backupOn, backupSettings, backupStatus, backupTarget, keyPerson, newPassphrase, planBackupState, setBackupSettings, setLeftOut, turnOn } from '../../src/backup.mjs';
 import { handOver, handOverReport } from '../../src/repos.mjs';
 import { AGENT_KINDS, modelMenu, launcherConfig, launchNewCoordinator, coordinatorName, coordinatorFor } from '../../src/launch.mjs';
 import { shapeTask } from './starters.mjs';
@@ -578,12 +582,14 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const st = plan(root, id);
           return { key, root, id, open: false, away, summary: { title: st.title, status: st.status, progress: st.progress, total: st.total, updated_at: st.updated_at } };
         }
+        // a private plan's backup (src/backup.mjs): when, what is only here; null: shared, or off
+        const backup = backupOn() ? planBackupState(root, id) : null;
         if (only && !only.has(key)) {
           const st = plan(root, id);
-          if (['active', 'paused'].includes(st.status)) return { key, root, id, open: true, same: true };
+          if (['active', 'paused'].includes(st.status)) return { key, root, id, open: true, same: true, ...(backup ? { backup } : {}) };
         }
         const v = planView(root, id, lv, only?.get(key) ?? null);
-        if (v.open) return v;
+        if (v.open) return backup ? { ...v, backup } : v;
         // a closed plan: enough to list it
         const { st } = v;
         return { key: v.key, root, id, open: false, summary: { title: st.title, status: st.status, progress: st.progress, total: st.total, updated_at: st.updated_at } };
@@ -1464,6 +1470,40 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const r = addPlanRepo(root, b.plan, humanActor(), b.repo, { why: b.why || null, name: b.name || null });
           poll().catch(() => {});
           return json(res, 200, { ok: true, ...r });
+        } catch (e) {
+          return json(res, 409, { ok: false, message: e.message });
+        }
+      }
+      case 'GET /api/backup':
+        return json(res, 200, { ok: true, ...(await backupStatus({ person: currentPerson(process.cwd())?.email ?? null })) });
+      case 'POST /api/backup': {
+        // the passphrase comes through the page (yours, over its tunnel) to here: never kept, never logged
+        const b = await readBody(req);
+        try {
+          if (b.action === 'plan') {
+            const root = known(b.root, b.plan);
+            setLeftOut(root, b.plan, !!b.off);
+            poll().catch(() => {});
+            return json(res, 200, { ok: true, plan: b.plan, leftOut: !!b.off });
+          }
+          if (b.action === 'off') {
+            setBackupSettings({ enabled: false });
+            poll().catch(() => {});
+            return json(res, 200, { ok: true, enabled: false });
+          }
+          const to = backupSettings().to || 'postgres';
+          const target = await backupTarget(to, { person: keyPerson(to) ?? currentPerson(process.cwd())?.email ?? null });
+          try {
+            if (b.action === 'on') {
+              const r = await turnOn(target, answersOf(b.passphrase, b.again));
+              poll().catch(() => {});
+              return json(res, 200, { ok: true, ...r });
+            }
+            if (b.action === 'passphrase') return json(res, 200, { ok: true, ...(await newPassphrase(target, answersOf(b.current, b.next, b.again))) });
+          } finally {
+            await target.close();
+          }
+          return json(res, 400, { ok: false, message: `no such action: ${b.action}` });
         } catch (e) {
           return json(res, 409, { ok: false, message: e.message });
         }
