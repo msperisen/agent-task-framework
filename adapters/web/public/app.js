@@ -3050,6 +3050,7 @@ function paletteItems(wide = false) {
   if (here?.open && !S.hidden.has(here.key)) cmd(`Hide ${planTitle(here)}`, 'from your lists (yours only; what needs you still shows)', () => setHidden(here, true), null, 2, '◌', 'hide plan remove declutter list');
   for (const p of openPlans().filter((x) => S.hidden.has(x.key))) cmd(`Show ${planTitle(p)} again`, 'a plan you hid', () => setHidden(p, false), null, 2, '◌', 'unhide hidden plan show');
   if (teamOn() && (ws.current() === 'cockpit' || ws.needsOpen())) cmd(S.lens === 'plan' ? 'Lens: Mine' : 'Lens: Whole plan', S.lens === 'plan' ? 'only what needs you' : 'everything open on the plan, by whom it waits for', () => setLens(), 'V', 1, '◐', 'lens view everything unfiltered all people team whole plan mine filter');
+  cmd(document.fullscreenElement ? 'Leave full screen' : 'Full screen', 'atf over the whole screen: no title bar, tabs or address bar (hold esc to leave)', toggleFullscreen, null, 3, '⛶', 'fullscreen maximize maximise whole screen hide toolbar address bar tabs title bar kiosk space room');
   cmd('atf in a window of its own', 'install as an app, or a shortcut that opens it without tabs', () => openSettings('browser'), null, 3, '▣', 'install app window shortcut pwa desktop taskbar standalone');
   cmd('Reset the layout', 'panel sizes, what is hidden or folded: as it comes (this browser)', resetLayout, null, 3, '↺', 'restore factory default layout panels sizes');
   cmd('Terminal: check the selection', 'measures of the terminal shown, then where a drag starts', checkSelection, null, 3, '⌖', 'select selection drag offset mouse diagnose debug');
@@ -3599,6 +3600,27 @@ function help() {
 setVi(document.body.dataset.vi === 'on');
 $('#help-open').onclick = help;
 $('#settings-open').onclick = () => openSettings();
+// ---------------------------------------------------------------- full screen
+// The whole screen for atf. Esc stays atf's (it closes details, menus, the IDE's dialogs): the
+// keyboard lock keeps it from leaving full screen, holding esc leaves (Chrome, Edge); where
+// there is no keyboard lock, esc leaves as usual.
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) return void (await document.exitFullscreen());
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    const locked = await navigator.keyboard?.lock?.(['Escape']).then(() => true, () => false);
+    toast(locked ? 'full screen: hold esc to leave (or ⛶ again)' : 'full screen: esc leaves');
+  } catch (e) {
+    toast(`full screen not possible here: ${e.message}`, true);
+  }
+}
+$('#fullscreen').onclick = toggleFullscreen;
+document.addEventListener('fullscreenchange', () => {
+  const on = !!document.fullscreenElement;
+  if (!on) navigator.keyboard?.unlock?.();
+  $('#fullscreen').classList.toggle('on', on);
+  $('#fullscreen').title = on ? 'leave full screen (or hold esc)' : 'full screen: no title bar, tabs or address bar (hold esc to leave)';
+});
 $('#newplan-open').onclick = () => openNewPlan();
 // a click outside "Needs you" (slid in over a workspace) closes it, with its details beside it;
 // not a click in them, on the rail or the top bar's count (they toggle it), in a menu, a dialog,
