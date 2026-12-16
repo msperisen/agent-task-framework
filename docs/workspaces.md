@@ -362,7 +362,7 @@ export default function routes(atf) {
 | `atf.stateDir()` | a folder of its own for what it keeps (`$XDG_STATE_HOME/atf/web/ws/<name>/`, made when asked for) |
 | `atf.sessions` | programs of your own in a project's folder (below) |
 | `atf.cli(root, args, {plan}?)` | the `atf` command in a known project, as the human (`ATF_ROLE=human`): what they could type themselves, e.g. `['add', 'Fix it']`, `['workspace', 'T3', '--repo', dir]`. A promise of its `--json` answer; throws with atf's message. Check what the page asks for before you pass it on |
-| `atf.proxy({port, host?, headers?, onUse?})` | a reverse proxy to a server on this machine, for `app` (below): `{request, upgrade}`. `port` may be a function (asked each time); `headers` are added to every request (a value may be a function: a token that changes on restart); atf-web's cookie never reaches it |
+| `atf.proxy({port, host?, headers?, onUse?})` | a reverse proxy to a server on this machine, for `app` (below): `{request, upgrade}`. `port` may be a function (asked each time); `headers` are added to every request (a value may be a function: a token that changes on restart); atf-web's cookie never reaches it; the target's `Set-Cookie` and `Service-Worker-Allowed` never reach the browser. Only for programs you trust (see [An app of its own](#an-app-of-its-own)) |
 
 ### Sessions of its own
 
@@ -408,6 +408,19 @@ export function app(atf) {
   };
 }
 ```
+
+**An app has atf-web's powers: proxy only programs you trust.** Its pages have atf-web's
+origin. The sign-in cookie is `HttpOnly`, so a script in the app cannot read the token, but
+the browser sends that cookie with the app's own requests to `/api/…` as well: any script
+running in the app can drive atf-web, start shells and agents, and so run commands on this
+machine. That is what a workspace of your own may do (its `client.mjs` can too), and it is
+why the app must be as trusted as atf-web itself. A program whose pages show content from
+elsewhere (notebooks, dashboards, documents or messages written by others, a database
+console showing data as HTML) is not: an XSS in it becomes a takeover of atf-web. Do not
+put such a program behind `app`; open it in a tab of its own, on its own port and origin.
+`atf.proxy` removes what would reach beyond the app (the target's `Set-Cookie`, a
+`Service-Worker-Allowed` that would let a service worker control atf-web's pages); it
+cannot make an untrusted app safe.
 
 The usual case is a program of your own that serves the app on a port of 127.0.0.1, with
 the requests sent on to it by `atf.proxy`:

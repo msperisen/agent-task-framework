@@ -2095,7 +2095,6 @@ test('board text field, vi mode: motions, operators, text objects, visual, undo,
   assert.deepEqual(fieldRows(g, 40, 1).rows[0].slice(0, 2), [['h', 'selected'], ['e', 'inverse']]);
 });
 
-/** Run `fn` with ATF env vars set for the in-process adapters, restoring the env after. */
 /**
  * Puts the environment back as it was (`saved`: a copy, `{ ...process.env }`), in place:
  * never `process.env = saved`. That would make process.env a plain object, and what tests
@@ -2106,6 +2105,7 @@ function restoreEnv(saved) {
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
   Object.assign(process.env, saved);
 }
+/** Run `fn` with ATF env vars set for the in-process adapters, restoring the env after. */
 async function withEnv(vars, fn) {
   const saved = { ...process.env };
   Object.assign(process.env, vars);
@@ -7087,4 +7087,34 @@ test('Plans workspace: the Lanes, where the time went', async () => {
   assert.equal(P.lanes({ ...doc, status: 'completed' }, Date.parse(T(50))).end, Date.parse(T(9)));
   assert.equal(P.span(3 * H + 5 * 60e3), '3 h 05');
   assert.equal(P.span(50 * H), '2 d 2 h');
+});
+
+test('atf.proxy: atf-web\'s cookie and authorization never reach the app, its Set-Cookie and Service-Worker-Allowed never reach the browser', async () => {
+  const http = await import('node:http');
+  const { proxyTo } = await import('../adapters/web/proxy.mjs');
+  let seen = null;
+  const target = http.createServer((req, res) => {
+    seen = req.headers;
+    res.writeHead(200, { 'Set-Cookie': 'x=1; Path=/', 'Service-Worker-Allowed': '/', 'X-Ok': 'yes', 'Content-Type': 'text/plain' });
+    res.end(`path ${req.url}`);
+  });
+  await new Promise((r) => target.listen(0, '127.0.0.1', r));
+  let used = 0;
+  const proxy = proxyTo({ port: () => target.address().port, headers: { 'x-app-token': () => 'secret' }, onUse: () => used++ });
+  const front = http.createServer((req, res) => proxy.request(req, res, req.url.replace(/^\/app\/demo/, '')));
+  await new Promise((r) => front.listen(0, '127.0.0.1', r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${front.address().port}/app/demo/page?q=1`, { headers: { cookie: 'atf_token_7420=tok', authorization: 'Bearer tok' } });
+    assert.equal(await r.text(), 'path /page?q=1');
+    assert.equal(r.headers.get('x-ok'), 'yes');
+    assert.equal(r.headers.get('set-cookie'), null, 'the target\'s cookies would be atf-web\'s');
+    assert.equal(r.headers.get('service-worker-allowed'), null, 'no service worker scoped above /app/<name>/');
+    assert.equal(seen.cookie, undefined);
+    assert.equal(seen.authorization, undefined);
+    assert.equal(seen['x-app-token'], 'secret');
+    assert.equal(used, 1);
+  } finally {
+    front.close();
+    target.close();
+  }
 });

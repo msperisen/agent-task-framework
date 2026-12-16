@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 // A shared plan's remote in PostgreSQL (docs/team-plans.md, Storage; the schema:
 // src/remotes/postgres.sql). Used by the sync process (src/syncd.mjs) and `atf plan sync`.
 //
@@ -10,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { userConfigDir } from '../config.mjs';
 import { readConfigFile } from '../toml.mjs';
 import { connect } from '../pg/client.mjs';

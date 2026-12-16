@@ -32,6 +32,7 @@ export function proxyTo({ port, host = '127.0.0.1', headers = {}, onUse = null }
       const up = http.request({ host, port: p, method: req.method, path: rest || '/', headers: out(req, p) }, (r) => {
         const h = { ...r.headers };
         delete h['set-cookie']; // the target's cookies would be atf-web's (one origin)
+        delete h['service-worker-allowed']; // no service worker with a scope above /app/<name>/: it would control atf-web's pages
         res.writeHead(r.statusCode || 502, h);
         r.pipe(res);
       });

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { fileURLToPath } from 'node:url';
 // ATF's session daemon (docs/webui-design.md §4.1): holds the agents' terminals, so they
 // outlive the browser and the terminal that started them. One per ATF instance (a config
 // folder: yours, or a test setup's own XDG_CONFIG_HOME), a Unix socket only its owner can
@@ -39,6 +38,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
 import { answerColors } from './termcolors.mjs';
 
 /**

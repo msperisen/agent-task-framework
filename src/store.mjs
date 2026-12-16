@@ -1,7 +1,7 @@
-import { fileURLToPath } from 'node:url';
 // ATF file store: locate the .atf root, append events under a lock, read + fold.
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readConfigFile, writeConfigFile } from './toml.mjs';
 import { initConfigFile, PROJECT_TEMPLATE } from './config.mjs';
 import os from 'node:os';

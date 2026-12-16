@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 // Notifications when the human is needed: exactly what the board shows as "needs you"
 // (attention.mjs): a question or review for them, a plan question, a finished plan, a
 // plan without a coordinator, a coordinator waiting for them, an agent waiting for input.
@@ -14,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { listPlanIds, loadPlan, knownRoots, projectName } from '../../../src/store.mjs';
 import { userConfig } from '../../../src/changes.mjs';
 import { notify as herdrNotify, pluginStateDir, agentIndexSync } from './herdr.mjs';
