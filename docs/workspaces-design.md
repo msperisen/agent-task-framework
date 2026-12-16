@@ -32,8 +32,9 @@ Every workspace sits in the same frame; only the area between is the workspace's
   image), with the same items, inline answers and actions. Opened with the Needs you pill,
   a key that works everywhere (`n`, see §6), or a notification (it opens at that item). It
   never opens by itself: a new item pulses the pill and counts on the tab title. Answering
-  in place removes the item; the slide-in closes when nothing is left. "Open" on an item
-  shows it in the details, so both slide-ins can be open at once.
+  in place removes the item; the slide-in closes when nothing is left. An item clicked (or
+  "Open") zooms in over it, as in the cockpit; `esc` shrinks it back, a second `esc` closes
+  the slide-in.
 - **Details:** the panel that slides in from the right (a task, a plan, a run, a file, a
   diff, settings, new plan), shared; a workspace can add kinds of its own (§3).
 - **Terminal panel:** shared and always the same across workspaces, so a coordinator can

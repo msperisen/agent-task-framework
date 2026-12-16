@@ -79,7 +79,7 @@ you) stays the cockpit's: your workspace links to it.
 | `search` | | `true`: `client.mjs` exports `search(atf, q)` (see [Adding to the search](#adding-to-the-search)) |
 | `settings` | | its own settings (see [Settings of its own](#settings-of-its-own)) |
 | `terminals` | | `true`: it shows terminals itself (Shells): the frame's terminal panel is not there in it (no rail button, `ctrl+\`` does nothing), and `client.mjs`'s export `showTerminal(atf, id)` shows what the frame would show in the panel (a coordinator's terminal from Needs you, `g`, the search) (see [Terminals in your area](#terminals-in-your-area)) |
-| `opens` | | what it can open of a project: `"file"` (`client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>"), `"folder"` (exports `openFolder(atf, root, dir, opts)`; task directories and repositories offer it). See [Opening what the cockpit shows](#opening-what-the-cockpit-shows) |
+| `opens` | | what it can open of a project: `"file"` (`client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>"), `"folder"` (exports `openFolder(atf, root, dir, opts)`; task directories and repositories offer it), `"plan"` (exports `openPlan(atf, key, {task})`; a plan's or task's details then offer "In <title>"). See [Opening what the cockpit shows](#opening-what-the-cockpit-shows) |
 
 ## The page part: `client.mjs`
 
@@ -279,6 +279,11 @@ installed (or all switched off): no button and no icon. Several: the one picked 
 button (and what the folder icons open), `▾` offers the others (remembered in the browser).
 A workspace installed later, or one that replaces another, gets the buttons with no change
 to any plan or task.
+
+With `"plan"` in `opens`, `client.mjs` exports `openPlan(atf, key, {task})`: a plan's details
+(and a task's, a Needs-you item's) then offer "In <title>", which shows that plan in your
+workspace, its task marked (`task`: null for the plan). The details stay if your workspace
+docks them (`atf.inspector`), else they close. Plans opens plans this way.
 
 ## Settings of its own
 

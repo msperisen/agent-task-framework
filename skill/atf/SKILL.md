@@ -76,6 +76,10 @@ For each task:
 4. Record outputs as you produce them:
    `atf artifact T3 src/auth/callback.ts` · `atf artifact T3 abc1234 --kind commit` ·
    `atf artifact T3 feature/login --kind branch` (reviewers open these directly)
+   A document you wrote or changed (a plan document, a report, notes): name it by its path
+   in your message (`atf done`, `atf review`, a question), not only in your terminal: what
+   is said only there is not in the plan, and its Documents view links it to your task
+   from the message.
    Something running longer than your command (in the background, or output you check
    later, e.g. a server log)? Register what you watch: `atf artifact T3 <file> --live`.
    Run builds, tests and pipeline checks as you normally would: the board sees them.
@@ -109,7 +113,8 @@ For each task:
    or three sentences is formatted**, never one run-on line: short paragraphs (a blank line
    between), a list for several points (what changed, what was verified, what waits), a
    fenced code block for commands, code or output; no headings or tables in short messages.
-   Pass several lines through stdin with `-` (also `--relay -`, `--desc -`): a quoted
+   Pass several lines through stdin with `-` (also `--relay -`, `--desc -`, and `-` in
+   place of the text: `atf plan ask -`, `atf note T3 -`): a quoted
    heredoc keeps backticks and `$` as written, which a `"…"` argument would run or expand:
    ````sh
    atf done T3 -m - <<'EOF'
@@ -207,7 +212,9 @@ show it, or they ask you). Two rules make that work:
    coordinator, shared with the plan: nothing to attach. Never leave such a document
    elsewhere on disk. Documents that ship with the code (README, API docs) belong in the
    repo; moving a plan document there is work the human asks for. Documents that exist
-   already in the project can be listed instead: `--doc <path>`.
+   already in the project can be listed instead: `--doc <path>`. Telling the human about a
+   document (a question, an answer, a checkpoint)? Name its path there: what you say only
+   in your terminal is not in the plan.
    Your harness records what you and your agents write elsewhere, outside the code (`atf
    plan files`, also in `atf plan show`): it is kept, but it is not a plan document. When
    one of those is worth keeping as one, suggest moving it into the documents folder; the

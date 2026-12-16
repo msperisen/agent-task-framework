@@ -9,7 +9,7 @@ import { driverInbox, conflictSaid } from '../../../../src/core.mjs';
 import { planDir } from '../../../../src/store.mjs';
 import { awayOf } from '../../../../src/away.mjs';
 import { currentPerson, itemForMe } from '../../../../src/person.mjs';
-import { indexRow, docPlan, terms, wordsOf, sourceOf, runOf, fileMatches, lineHits, logHits, SOURCES } from './plan.mjs';
+import { indexRow, docPlan, mentionedPaths, terms, wordsOf, sourceOf, runOf, fileMatches, lineHits, logHits, SOURCES } from './plan.mjs';
 
 const MAX_FILE = 4 << 20; // bigger files are not searched
 const MAX_FILES = 200; // files with hits, in all
@@ -94,6 +94,36 @@ function readText(file) {
 
 const home = (f) => (f.startsWith(os.homedir() + path.sep) ? `~${f.slice(os.homedir().length)}` : f);
 
+/**
+ * The Documents view's files (plan.mjs documents): each path the plan has or names, as found
+ * on disk: {mtime, size, as: its path in the project (a name in the documents folder, ~/,
+ * an absolute path inside the project: the project's)}; null: not there.
+ */
+function docFiles(root, plan) {
+  const proj = path.dirname(root);
+  const folder = `.atf/plans/${plan.id}/docs/`;
+  const asked = new Set([...plan.docs, ...plan.written.map((w) => w.path), ...Object.keys(plan.docwrites), ...mentionedPaths(plan)]);
+  for (const id of plan.order) for (const a of plan.tasks[id].artifacts) if (a.kind === 'file') asked.add(a.ref);
+  const out = {};
+  for (const p of asked) {
+    const tries = p.startsWith('~/') ? [path.join(os.homedir(), p.slice(2))] : path.isAbsolute(p) ? [p] : [path.join(proj, p), path.join(proj, folder, p)];
+    out[p] = null;
+    for (const abs of tries) {
+      let s;
+      try {
+        s = fs.statSync(abs);
+      } catch {
+        continue;
+      }
+      if (!s.isFile()) continue;
+      const rel = path.relative(proj, abs);
+      out[p] = { mtime: s.mtimeMs, size: s.size, ...(!rel.startsWith('..') && !path.isAbsolute(rel) ? { as: rel.split(path.sep).join('/') } : {}) };
+      break;
+    }
+  }
+  return out;
+}
+
 export default function routes(atf) {
   const projectOf = (root) => atf.projects().find((p) => p.root === root);
   const planOf = (q) => {
@@ -125,7 +155,8 @@ export default function routes(atf) {
       try {
         team = atf.team ? atf.team(q.root, q.id) : null;
       } catch {}
-      return { root: q.root, project: projectOf(q.root)?.name ?? '', me: team?.me ?? currentPerson(q.root)?.email ?? null, team, plan: docPlan(st, { said: conflictSaid }) };
+      const plan = docPlan(st, { said: conflictSaid });
+      return { root: q.root, project: projectOf(q.root)?.name ?? '', me: team?.me ?? currentPerson(q.root)?.email ?? null, team, plan, files: docFiles(q.root, plan) };
     },
     // everything in the plan searched (docs/plans-workspace-design.md, Search): every term
     // of q (words, "phrases", any case). {log: {events, total}, files: [{src, path, label,
