@@ -113,6 +113,11 @@ For each task:
    or three sentences is formatted**, never one run-on line: short paragraphs (a blank line
    between), a list for several points (what changed, what was verified, what waits), a
    fenced code block for commands, code or output; no headings or tables in short messages.
+   **A flow, a sequence of calls, states or how parts depend on each other is quicker seen
+   than read: draw it** as a ```` ```mermaid ```` block (`flowchart LR`, `sequenceDiagram`,
+   `stateDiagram-v2` …), in messages and documents alike; the human's web UI draws it.
+   Keep it small (a dozen boxes at most, short labels), and still say the point in words:
+   in a terminal it is only its source.
    Pass several lines through stdin with `-` (also `--relay -`, `--desc -`, and `-` in
    place of the text: `atf plan ask -`, `atf note T3 -`): a quoted
    heredoc keeps backticks and `$` as written, which a `"…"` argument would run or expand:
@@ -207,7 +212,8 @@ show it, or they ask you). Two rules make that work:
    status). They outlive the plan and carry the knowledge across coordinator sessions.
    **Plan documents go in the plan's documents folder** (`atf plan docs` names it, once
    the plan exists): call notes, summaries for meetings, requirements, approaches, design,
-   decisions, in any format, with subfolders as you like (`calls/2026-12-03-team-a.md`).
+   decisions, in any format, with subfolders as you like (`calls/2026-12-03-team-a.md`);
+   diagrams as ```` ```mermaid ```` blocks in the Markdown (step 6), not as pictures.
    Everything there is a plan document, listed by `atf plan show`, read by every new
    coordinator, shared with the plan: nothing to attach. Never leave such a document
    elsewhere on disk. Documents that ship with the code (README, API docs) belong in the

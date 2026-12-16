@@ -391,6 +391,7 @@ Third-party files in the browser, each copied into `vendor/` with its licence fi
 | @xterm/addon-webgl | 0.19.0 | MIT | renderer; draws box-drawing characters itself (lines without gaps), faster |
 | JetBrains Mono | 2.304 | SIL OFL 1.1 | font, full character set (from JetBrains' release; a Latin-only subset lacks box drawing) |
 | marked | 18.3.0 | MIT | Markdown to HTML (plan documents, the file viewer); its output goes through our allowlist sanitizer |
+| mermaid | 12.4.1 | MIT | diagrams in Markdown (```` ```mermaid ````): the single-file build `mermaid.min.js`, loaded on first use; it bundles d3 (ISC), dagre (MIT), DOMPurify (Apache-2.0 / MPL-2.0) and others, their notices kept in the file |
 | highlight.js | 11.12.0 | BSD-3-Clause | syntax highlighting: the ES "common" bundle plus Dockerfile, Gradle, Groovy, Scala, protobuf, PowerShell, nginx grammars |
 | Catppuccin palette | — | MIT | colours (values only) |
 
@@ -449,6 +450,15 @@ its own. Core changes land in `src/` in a form the CLI and the board use too.
   kept; links only to http(s), mailto, anchors and relative paths; images are not loaded
   (their text instead). A repository's document must not run script in a page that can
   act as the human.
+  **Mermaid diagrams** (```` ```mermaid ```` blocks) are drawn wherever Markdown is shown:
+  the viewer, Files, Plans' documents, Needs-you items, notes, descriptions. Mermaid is
+  loaded the first time a diagram is shown (6 MB; served gzipped, 1.6 MB, and not again
+  while unchanged: an ETag on `vendor/`). It runs in its strict mode without HTML labels
+  (a diagram's own `%%{init}%%` cannot change that), and its SVG is cleaned again: no
+  script, foreignObject, images, links or event attributes, CSS that loads nothing. A
+  diagram fits the width ("actual size" scrolls it sideways); "source" shows its text;
+  one that cannot be drawn shows its source and mermaid's error. Drawn diagrams are kept
+  per theme, so a redraw shows them at once; a one-line row says `[diagram]`.
 - **Notifications:** the texts and identities moved from the herdr adapter to
   `src/notify.mjs` (`describe`, `keyOf`), so herdr and the web say the same. The page
   notifies each new item once (live items after 5 s), through the browser's

@@ -25,6 +25,7 @@ export const ago = (ts) => {
 /** A message's Markdown marks taken out, for one-line places (a row, a tooltip, a summary). */
 export const mdPlain = (s) =>
   String(s ?? '')
+    .replace(/^\s*(```|~~~)\s*mermaid\b[^\n]*\n[\s\S]*?^\s*\1\s*$/gm, '[diagram]') // a diagram: not its source
     .replace(/^\s*(```|~~~).*$/gm, '')
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '• ')

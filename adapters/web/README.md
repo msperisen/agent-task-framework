@@ -160,6 +160,11 @@ Plans that need you come first, then those at work, then the quiet ones.
   state is beside its tabs: the dot of the Plans view with its status in words ("in
   progress · no agent runs it", "todo · waits on T13.1.1", "2 working · 0/2 parts done"). `esc`
   closes them, `‹` and the browser's back go to what they showed before.
+- **Diagrams:** a ```` ```mermaid ```` block (a flowchart, a sequence diagram …) is drawn
+  wherever Markdown is shown: documents, files, Needs-you items, notes, descriptions. It
+  fits the width ("actual size" shows it at its size, scrolled sideways), "source" shows
+  its text, one that cannot be drawn shows its source and why. In the theme's colours;
+  nothing in a diagram can run script or load anything.
 - **Terminal**, across the bottom: the terminal shown, under a title saying whose it is
   (plan › Coordinator, or plan › task · agent); beside it the list of all terminals, per
   plan, its coordinator first (or "not running"). Big enough to follow a conversation and

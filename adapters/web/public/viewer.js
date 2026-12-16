@@ -4,6 +4,7 @@
 // repository must never run script in a page that acts as the human.
 import { marked } from './vendor/marked/marked.esm.js';
 import hljs from './vendor/highlight/highlight.min.js';
+import { drawDiagrams } from './mermaid.js';
 
 // grammars the common bundle lacks
 const EXTRA = ['dockerfile', 'gradle', 'groovy', 'scala', 'protobuf', 'powershell', 'nginx'];
@@ -46,6 +47,7 @@ marked.use({
     html: (token) => esc(token.text ?? token.raw ?? ''),
     code(token) {
       const lang = (token.lang || '').split(/\s/)[0].toLowerCase();
+      if (lang === 'mermaid') return `<pre><code class="hljs language-mermaid">${esc(token.text)}</code></pre>\n`; // drawn: mermaid.js
       const known = lang && hljs.getLanguage(lang) ? lang : null;
       return `<pre><code class="hljs${known ? ` language-${known}` : ''}">${known ? highlight(token.text, known) : esc(token.text)}</code></pre>\n`;
     },
@@ -100,6 +102,7 @@ export function renderMarkdown(text, { onLink, breaks = false, image = null } = 
   clean(root);
   const out = document.importNode(root, true);
   out.className = 'md';
+  drawDiagrams(out);
   if (onLink)
     out.addEventListener('click', (e) => {
       const a = e.target.closest('a[href]');

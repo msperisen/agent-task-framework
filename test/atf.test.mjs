@@ -6811,6 +6811,31 @@ test('Shells (adapters/web/workspaces/shells): the layout of spaces, tabs and pa
   assert.ok(!keyMatches({ key: 'b', code: 'KeyB', ctrlKey: false, altKey: false, metaKey: true, shiftKey: false }, k));
 });
 
+test('Mermaid diagrams: strict, no HTML labels, the theme\'s colours, CSS that loads nothing, a row says [diagram]', async () => {
+  const M = await import('../adapters/web/public/mermaid.js');
+  const c = M.mermaidConfig({ base: '#24273a', surface0: '#363a4f', text: '#cad3f5', blue: '#8aadf4' }, 'JetBrains Mono');
+  assert.equal(c.securityLevel, 'strict');
+  assert.equal(c.htmlLabels, false);
+  assert.equal(c.flowchart.htmlLabels, false);
+  assert.equal(c.startOnLoad, false);
+  assert.equal(c.theme, 'base');
+  assert.equal(c.themeVariables.primaryColor, '#363a4f');
+  assert.equal(c.themeVariables.primaryTextColor, '#cad3f5');
+  assert.equal(c.themeVariables.fontFamily, 'JetBrains Mono');
+  assert.equal(c.darkMode, true);
+  assert.equal(M.mermaidConfig({ base: '#eff1f5' }).darkMode, false, 'Latte is light');
+  assert.equal(M.isDark('#000'), true);
+  assert.equal(M.isDark('#fff'), false);
+  assert.equal(M.isDark('not a colour'), true);
+  const css = M.cleanCss('@import url(http://x/y.css); .a{fill:url(#grad)} .b{background:url( "https://x/leak" )} .c{width:expression(alert(1))} .d{behavior:url(x.htc)}');
+  assert.ok(!/@import|http|expression|behavior/i.test(css), css);
+  assert.ok(css.includes('url(#grad)'), 'a reference inside the diagram stays');
+  globalThis.addEventListener ??= () => {}; // util.js listens in the page
+  const { mdPlain } = await import('../adapters/web/public/util.js');
+  assert.equal(mdPlain('Which path?\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\nOk?'), 'Which path?\n[diagram]\nOk?');
+  assert.equal(mdPlain('```js\nx\n```').trim(), 'x', 'other code keeps its text');
+});
+
 test('Plans workspace: the index row, the plan as the workspace reads it, outcomes, marks', async () => {
   const P = await import('../adapters/web/workspaces/plans/plan.mjs');
   const n = (seq, kind, message, actor = 'lead') => ({ seq, ts: `2026-12-12T10:00:${String(seq).padStart(2, '0')}Z`, actor, kind, message });

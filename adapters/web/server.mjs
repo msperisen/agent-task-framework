@@ -69,6 +69,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
@@ -151,6 +152,8 @@ export function pageSig(workspaceDirs = []) {
 const SESSIONS_CLI = path.resolve(HERE, '../../bin/atf-sessions.mjs');
 const ATF_CLI = path.resolve(HERE, '../../bin/atf.mjs');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
+const gzipped = new Map(); // a vendor file → {tag, data}: compressed once
+
 
 /** The token in the URL atf-web prints: ~/.config/atf/web-token (0600), made once. */
 export function webToken(file = path.join(userConfigDir(), 'web-token')) {
@@ -1754,7 +1757,23 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const attrs = `${web.vi_mode === true ? ' data-vi="on"' : ''}${pre ? ` data-prefix="${pre}"` : ''}`;
         if (attrs) data = data.replace('<body>', `<body${attrs}>`);
       }
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      const head = { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' };
+      // third-party files (vendor/): unchanged ones not sent again (ETag), large ones
+      // compressed (mermaid: 6 MB through the tunnel otherwise)
+      if (rel.startsWith('vendor/')) {
+        const st = fs.statSync(file, { throwIfNoEntry: false });
+        const tag = st && `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+        if (tag) head.ETag = tag;
+        if (tag && req.headers['if-none-match'] === tag) return res.writeHead(304, head).end();
+        if (data.length > 64 << 10 && /\bgzip\b/.test(req.headers['accept-encoding'] || '') && /\.(m?js|css)$/.test(file)) {
+          let z = gzipped.get(file);
+          if (z?.tag !== tag) gzipped.set(file, (z = { tag, data: zlib.gzipSync(data) }));
+          head['Content-Encoding'] = 'gzip';
+          head.Vary = 'Accept-Encoding';
+          data = z.data;
+        }
+      }
+      res.writeHead(200, head);
       res.end(data);
     });
   });

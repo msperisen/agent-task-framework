@@ -351,6 +351,22 @@ body:has(#drawer.on[data-from=plans]) #plans .trow.open, body:has(#drawer.on[dat
 .md code { font-family: var(--mono); font-size: .88em; background: var(--surface0); padding: .1em .35em; border-radius: 4px; }
 .md pre { background: var(--mantle); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; white-space: pre; }
 .md pre code { background: none; padding: 0; font-size: 12.5px; }
+/* a ```mermaid block drawn (mermaid.js): the diagram at its size, scrolled sideways when wider;
+   "source" shows the text instead; one that cannot be drawn shows its source and why */
+.md .mmd { position: relative; margin: .6em 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--base); }
+.md .mmd-fig { overflow-x: auto; padding: 12px; text-align: center; }
+.md .mmd-fig svg { width: 100%; max-width: var(--w, 100%); height: auto; font-family: var(--mono); }
+.md .mmd.full .mmd-fig svg { width: var(--w, 100%); max-width: none; }
+.md .mmd > pre { display: none; margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+.md .mmd.src > pre { display: block; }
+.md .mmd.src:not(.bad) > .mmd-fig { display: none; }
+.md .mmd.wait > pre { border-top: 0; border-radius: var(--radius); opacity: .7; }
+.md .mmd-tools { position: absolute; top: 4px; right: 6px; z-index: 1; display: flex; gap: 4px; }
+.md .mmd.wait .mmd-tools { display: none; }
+.md .mmd-src { font: 11px var(--mono); color: var(--fg-dim); background: var(--mantle); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; cursor: pointer; opacity: 0; transition: opacity .12s; }
+.md .mmd:hover .mmd-src, .md .mmd-src:focus-visible, .md .mmd.src .mmd-src, .md .mmd.full .mmd-src { opacity: 1; }
+.md .mmd.src .mmd-src:first-child { display: none; }
+.md .mmd-err { text-align: left; font: 12px var(--mono); color: var(--err); white-space: pre-wrap; }
 .md blockquote { border-left: 3px solid var(--surface2); margin-left: 0; padding-left: 12px; color: var(--subtext0); }
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--surface1); padding: 4px 10px; }
