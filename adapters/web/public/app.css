@@ -281,7 +281,9 @@ body:has(#drawer.on[data-from=plans]) #plans .trow.open, body:has(#drawer.on[dat
 .drow .dstat { margin-left: auto; margin-bottom: 3px; }
 .dtabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 5px 10px; color: var(--fg-dim); }
 .dtabs button[aria-selected=true] { color: var(--fg); border-bottom-color: var(--accent); }
-.dbody { flex: 1; min-height: 0; overflow: auto; position: relative; }
+/* no scroll anchoring: a redraw (new data) rebuilds the page, and the browser's anchor
+   then moved what you read by a few pixels each time; the scroll position is kept as it is */
+.dbody { flex: 1; min-height: 0; overflow: auto; position: relative; overflow-anchor: none; }
 .dbody .list { padding: 6px 0 30px; }
 
 /* pages (task, plan) */
