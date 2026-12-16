@@ -4,5 +4,6 @@
   "order": 10,
   "version": "0.1",
   "api": 1,
-  "search": true
+  "search": true,
+  "opens": ["plan"]
 }

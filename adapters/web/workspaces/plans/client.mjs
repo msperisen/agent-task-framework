@@ -63,6 +63,14 @@ export async function search(atf, q) {
     .map((x) => ({ label: x.title, detail: `read the plan · ${x.project}${x.open ? '' : ` · ${x.status}`}`, icon: '▦', run: async () => (await atf.switchTo('plans'), PICK?.(x.key)) }));
 }
 let PICK = null; // the mounted workspace's pick(key), for the search
+let OPEN = null; // the mounted workspace's: what openPlan asked for, shown
+let pendingOpen = null; // {key, task}: asked before it was mounted (or while loading)
+/** A plan shown here, a task of it marked (the details' "In Plans"; "opens": ["plan"]). */
+export async function openPlan(atf, key, opts = {}) {
+  pendingOpen = { key, task: opts.task ?? null };
+  await atf.switchTo('plans');
+  await OPEN?.();
+}
 
 export default function mount(host, atf) {
   if (!document.getElementById('ws-plans-css')) document.head.append(el('link', { id: 'ws-plans-css', rel: 'stylesheet', href: '/ws/plans/plans.css' }));
@@ -241,6 +249,15 @@ export default function mount(host, atf) {
     await loadDoc();
   }
   PICK = (key) => (S.show !== 'all' && !S.rows.find((r) => r.key === key && (S.show === 'open') === r.open) && setShow('all'), pick(key));
+  OPEN = async () => {
+    const o = pendingOpen;
+    if (!o) return;
+    pendingOpen = null;
+    if (!S.rows.length) await loadIndex();
+    if (!S.rows.some((r) => r.key === o.key)) return atf.toast('that plan is not in the list', true);
+    if (o.key !== S.sel || !S.doc) await PICK(o.key);
+    if (o.task && S.doc?.plan.tasks[o.task]) reveal(o.task), (S.shownTask = o.task), markShown();
+  };
   function move(d) {
     const rows = visible();
     if (!rows.length) return;
@@ -1034,5 +1051,5 @@ export default function mount(host, atf) {
   drawIndex();
   drawDoc();
   loadIndex();
-  return { unmount: () => (leave(), hidden.disconnect(), atf.inspector(null), (PICK = null)) };
+  return { unmount: () => (leave(), hidden.disconnect(), atf.inspector(null), (PICK = null), (OPEN = null)) };
 }

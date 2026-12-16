@@ -136,6 +136,9 @@ Three columns.
 - The frame: `atf.inspector(el)` docks the details in a workspace's column while it is
   shown (`drawer.js` `dock`); `atf.details()` / `atf.on('details')` say what they show;
   `atf.openTask` / `openPlan` take `{replace}`.
+- **From the details:** a plan's details (a task's, a Needs-you item's) anywhere else offer
+  "▦ In Plans": the plan picked here, the task at the cursor in the Overview (`"opens":
+  ["plan"]`, `openPlan`); the details stay docked beside it, else close.
 - Keys (in the workspace only): `j k` the cursor, `l h` unfold / fold, `e` all, `t`
   Overview / Timeline, `w` the Lanes, `D` the Documents, `/` the Search, `i` filter the plans, `J K` plans, `p` open /
   closed / all.

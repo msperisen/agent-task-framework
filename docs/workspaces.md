@@ -79,7 +79,7 @@ you) stays the cockpit's: your workspace links to it.
 | `search` | | `true`: `client.mjs` exports `search(atf, q)` (see [Adding to the search](#adding-to-the-search)) |
 | `settings` | | its own settings (see [Settings of its own](#settings-of-its-own)) |
 | `terminals` | | `true`: it shows terminals itself (Shells): the frame's terminal panel is not there in it (no rail button, `ctrl+\`` does nothing), and `client.mjs`'s export `showTerminal(atf, id)` shows what the frame would show in the panel (a coordinator's terminal from Needs you, `g`, the search) (see [Terminals in your area](#terminals-in-your-area)) |
-| `opens` | | `["file"]`: `client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>"; `"folder"`: `openFolder(atf, root, dir)`, a task directory's name then opens it there (see [Opening what the cockpit shows](#opening-what-the-cockpit-shows)) |
+| `opens` | | `["file"]`: `client.mjs` exports `openFile(atf, root, path)`; a file shown in the details then offers "Open in <title>"; `"folder"`: `openFolder(atf, root, dir)`, a task directory's name then opens it there; `"plan"`: `openPlan(atf, key, {task})`, a plan's or task's details then offer "In <title>" (see [Opening what the cockpit shows](#opening-what-the-cockpit-shows)) |
 
 ## The page part: `client.mjs`
 
@@ -250,6 +250,11 @@ With `"folder"` in `opens` as well, `client.mjs` exports `openFolder(atf, root, 
 folder of the project (a task's directory, relative to the project folder) to show. The
 names in a plan's Task directories are then links to it (the first workspace that opens
 folders; Files unfolds and selects it in its tree).
+
+With `"plan"` in `opens`, `client.mjs` exports `openPlan(atf, key, {task})`: a plan's details
+(and a task's, a Needs-you item's) then offer "In <title>", which shows that plan in your
+workspace, its task marked (`task`: null for the plan). The details stay if your workspace
+docks them (`atf.inspector`), else they close. Plans opens plans this way.
 
 ## Settings of its own
 

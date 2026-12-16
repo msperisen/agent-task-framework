@@ -681,6 +681,11 @@ function headOf(v) {
   const tools = agent && agent.role !== 'coordinator' ? [h('button', { class: 'btn', title: 'its agent’s terminal (g)', onclick: () => showTerminal(agent.handle, true) }, h('span', { class: `dot ${agent.status}` }), ` ${agent.name}`)] : [];
   // the other tabs of a task or plan (live, changes, log): ask from here (m); its overview has it among its actions
   if (p?.st && p.open && (taskKinds(v) || planKinds(v)) && !['task', 'plan'].includes(v.kind)) tools.unshift(h('button', { class: 'btn', title: 'ask the coordinator about what you look at here (m)', onclick: () => askFrom(p, v) }, 'Ask the coordinator'));
+  // the plan (its task) in a workspace that shows plans (Plans: "opens": ["plan"]); the details
+  // stay where that workspace docks them beside it, else they close (they would cover it)
+  if (p?.st && (planKinds(v) || taskKinds(v) || v.kind === 'need'))
+    for (const o of ws.openers('plan').filter((o) => o.name !== ws.current()))
+      tools.unshift(h('button', { class: 'btn', title: `${v.task ? `${v.task} in its plan` : 'the plan'} in the ${o.title} workspace: its overview, timeline, lanes, documents`, onclick: () => Promise.resolve(o.fn(p.key, { task: v.task ?? null })).then(() => drawer.docked() || drawer.close()) }, `${o.icon || '▣'} In ${o.title}`));
   if (p?.st && p.open) {
     const c = coordState(p);
     tools.push(h('button', { class: `btn coord-btn${c.cls === 'blocked' ? ' waits' : ''}`, title: `${c.tip} (C)`, onclick: () => openCoordinator(p) }, h('span', { class: `dot ${c.cls}` }), c.ca ? ` Coordinator` : ' Coordinator…'));
