@@ -793,6 +793,10 @@ function filePage(tab, p) {
       h('button', { class: 'btn', title: 'read it again', onclick: () => ((rt.file = null), ctx.refreshTab(tab)) }, '↻'),
     ),
   );
+  // the file drawn once: a redraw (the plan changed) keeps it as it is, drawn again only
+  // when the file was read again, shown otherwise (rendered, source), the theme or a search changed
+  const key = f && !rt.error ? [rt.mode, document.getElementById('theme')?.getAttribute('href'), tab.find?.n ?? ''].join('\n') : null;
+  if (key && rt.drawn?.f === f && rt.drawn.key === key) return h('div', {}, head, rt.drawn.body);
   const body = h('div', { class: 'vbody' });
   if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));
   else if (!f) body.append(h('p', { class: 'meta' }, 'loading…'));
@@ -807,6 +811,7 @@ function filePage(tab, p) {
       requestAnimationFrame(() => goToHit(body, tab.find));
     }
   }
+  rt.drawn = key ? { f, key, body } : null;
   return h('div', {}, head, body);
 }
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
