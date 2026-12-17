@@ -1239,9 +1239,9 @@ export default function mount(host, atf) {
     const drow = dv?.rows?.[dv.cur ?? 0];
     const line = dv ? (drow ? drow.nw ?? drow.old ?? null : null) : source && text ? S.cursor.get(path) || 1 : null;
     const at = marked(path, lines, source, !!dv); // a selection, a range of lines, blocks of rendered Markdown
-    const box = el('textarea', { class: 'fx-field', rows: '3', placeholder: 'your question…' });
+    const field = el('textarea', { class: 'fx-field', rows: '3', placeholder: 'your question…' });
     const send = () => {
-      const q = box.value.trim();
+      const q = field.value.trim();
       if (!q) return;
       let msg = `About the file ${path} (in ${S.root})`;
       if (at) msg += at.msg;
@@ -1262,7 +1262,7 @@ export default function mount(host, atf) {
     };
     const at0 = box();
     const close = () => (wrap.remove(), at0.querySelector('.fx-body')?.focus({ preventScroll: true }));
-    box.addEventListener('keydown', (e) => {
+    field.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter' && !e.shiftKey) e.preventDefault(), send();
       else if (e.key === 'Escape') e.preventDefault(), close();
@@ -1271,10 +1271,10 @@ export default function mount(host, atf) {
       'div',
       { class: 'fx-ask' },
       el('div', { class: 'fx-meta' }, `Ask ${to.coordinator} (${to.title}) about ${path}${at ? `, ${at.label}` : line ? `, line ${line}` : ''}`, el('span', { class: 'grow' }), '⏎ send · shift+⏎ new line · esc cancel'),
-      box,
+      field,
     );
     box().querySelector('.fx-head').after(wrap);
-    box.focus();
+    field.focus();
   }
 
   /**
