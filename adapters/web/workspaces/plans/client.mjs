@@ -4,7 +4,7 @@
 // filter), its timeline (what happened, by day) and a search over all of it (when was X
 // done?); the details docked on the right as an inspector, following the cursor. What
 // changed since you last read a plan is marked in place; nothing moves on its own.
-import { QUIET_MS as QUIET, outcome, changedSince, filterRows, sortRows, keepOrder, partStats, keepTasks, teamItems, timeline, lanes, span, terms, SOURCES } from './plan.mjs';
+import { QUIET_MS as QUIET, outcome, changedSince, filterRows, sortRows, keepOrder, partStats, keepTasks, teamItems, timeline, lanes, span, terms, SOURCES, documents, findTasks, docText } from './plan.mjs';
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -63,6 +63,14 @@ export async function search(atf, q) {
     .map((x) => ({ label: x.title, detail: `read the plan · ${x.project}${x.open ? '' : ` · ${x.status}`}`, icon: '▦', run: async () => (await atf.switchTo('plans'), PICK?.(x.key)) }));
 }
 let PICK = null; // the mounted workspace's pick(key), for the search
+let OPEN = null; // the mounted workspace's: what openPlan asked for, shown
+let pendingOpen = null; // {key, task}: asked before it was mounted (or while loading)
+/** A plan shown here, a task of it marked (the details' "In Plans"; "opens": ["plan"]). */
+export async function openPlan(atf, key, opts = {}) {
+  pendingOpen = { key, task: opts.task ?? null };
+  await atf.switchTo('plans');
+  await OPEN?.();
+}
 
 export default function mount(host, atf) {
   if (!document.getElementById('ws-plans-css')) document.head.append(el('link', { id: 'ws-plans-css', rel: 'stylesheet', href: '/ws/plans/plans.css' }));
@@ -85,6 +93,8 @@ export default function mount(host, atf) {
     unfold: new Set(), // the parts unfolded in the overview
     q2: '', // the Search's words (kept from plan to plan)
     src: 'all', // the Search's source shown: all | log | docs | written | scratch | runs
+    dq: '', // the Documents view's filter (their names, paths)
+    dgroup: 'all', // the Documents view's group shown: all | plan | written | mentioned
     found: null, // the Search's last answer: {for: plan key|words, plan, q, seq (the plan's then), log, files, counts, by, ms, more} | {…, error}
     finding: null, // the plan key|words asked for and not answered yet
     curKey: null, // the row under the cursor (data-key)
@@ -239,6 +249,15 @@ export default function mount(host, atf) {
     await loadDoc();
   }
   PICK = (key) => (S.show !== 'all' && !S.rows.find((r) => r.key === key && (S.show === 'open') === r.open) && setShow('all'), pick(key));
+  OPEN = async () => {
+    const o = pendingOpen;
+    if (!o) return;
+    pendingOpen = null;
+    if (!S.rows.length) await loadIndex();
+    if (!S.rows.some((r) => r.key === o.key)) return atf.toast('that plan is not in the list', true);
+    if (o.key !== S.sel || !S.doc) await PICK(o.key);
+    if (o.task && S.doc?.plan.tasks[o.task]) reveal(o.task), (S.shownTask = o.task), markShown();
+  };
   function move(d) {
     const rows = visible();
     if (!rows.length) return;
@@ -282,7 +301,21 @@ export default function mount(host, atf) {
       if (e.key === 'Escape') (q2.value ? ((q2.value = ''), (S.q2 = ''), drawBody()) : q2.blur()), e.stopPropagation();
       if (e.key === 'Enter' || e.key === 'ArrowDown') e.preventDefault(), q2.blur(), cursor(0, true);
     } });
-  const dTools = el('div', { class: 'px-dtools' }, modes, chips, q2);
+  const dq = el('input', { class: 'px-field px-q2 px-dq', type: 'search', placeholder: 'Filter by name, path, task (T3, its title) or person (Enter: search their content)', spellcheck: 'false',
+    oninput: () => ((S.dq = dq.value), (S.curKey = null), (body.scrollTop = 0), drawBody()),
+    onkeydown: (e) => {
+      if (e.key === 'Escape') (dq.value ? ((dq.value = ''), (S.dq = ''), drawBody()) : dq.blur()), e.stopPropagation();
+      if (e.key === 'Enter' && dq.value.trim()) e.preventDefault(), searchDocs(dq.value);
+      if (e.key === 'ArrowDown') e.preventDefault(), dq.blur(), cursor(0, true);
+    } });
+  /** The Search, on the documents' content (its Documents and Written files sources). */
+  function searchDocs(words) {
+    S.q2 = q2.value = words;
+    S.src = 'docs';
+    setMode('find');
+    drawChips();
+  }
+  const dTools = el('div', { class: 'px-dtools' }, modes, chips, q2, dq);
   const body = el('div', { class: 'px-body' });
   main.append(el('div', { class: 'px-dhead' }, dInfo, dTools), body);
 
@@ -334,6 +367,7 @@ export default function mount(host, atf) {
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'tree'), title: 'the tasks as a tree, folded to its parts (t)', onclick: () => setMode('tree') }, 'Overview'),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'time'), title: 'what happened, newest first (t)', onclick: () => setMode('time') }, 'Timeline', el('span', { class: 'n' }, String(tl.length))),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'lanes'), title: 'where the time went: each task’s time at work, waiting, blocked, in review, quiet (w)', onclick: () => setMode('lanes') }, 'Lanes'),
+      el('button', { role: 'tab', 'aria-selected': String(S.mode === 'docs'), title: 'its documents: what each task wrote, changed, attached or named (D)', onclick: () => setMode('docs') }, 'Documents', el('span', { class: 'n' }, String(docList().length))),
       el('button', { role: 'tab', 'aria-selected': String(S.mode === 'find'), title: 'everything in the plan, its files too, searched (/)', onclick: () => setMode('find') }, 'Search'),
     );
     const n = (f) => (f === 'all' ? p.order.filter((id) => !p.tasks[id].children.length).length : [...keepTasks(p, f, S.doc.me)].filter((id) => !p.tasks[id].children.length).length);
@@ -341,6 +375,11 @@ export default function mount(host, atf) {
     const FILTERS = [['all', 'All', 'every task'], ['left', 'Left', 'what is not done yet'], ['working', 'At work', 'what agents work on now'], ['waiting', 'Waiting', 'questions and reviews'], ['done', 'Done', 'what is done'],
       ...(p.shared ? [['mine', 'Mine', 'the tasks you hold: your coordinator handles them'], ['nobody', 'Nobody’s', 'not held by anyone yet: open to take']] : [])];
     if (S.mode === 'find') return drawChips();
+    if (S.mode === 'docs') {
+      const all = docList();
+      const G = [['all', 'All', 'every document'], ['plan', 'Plan documents', 'its documents folder and the ones it lists'], ['written', 'Written elsewhere', 'what agents wrote outside the code: kept, not plan documents'], ['mentioned', 'Only named', 'files of the project named in what was said, not plan documents']];
+      return void chips.replaceChildren(...G.filter(([g]) => g === 'all' || all.some((d) => d.group === g)).map(([g, label, title]) => el('button', { class: S.dgroup === g ? 'on' : null, title, onclick: () => ((S.dgroup = g), (S.curKey = null), redrawDoc(), drawInfo(r, p, project)) }, label, el('span', { class: 'n' }, String(g === 'all' ? all.length : all.filter((d) => d.group === g).length)))));
+    }
     if (S.mode === 'lanes') return void chips.replaceChildren(...RANGES.map(([k, label, title]) => el('button', { class: S.range === k ? 'on' : null, title, onclick: () => ((S.range = k), localStorage.setItem(LAYOUT('range'), k), redrawDoc(), drawInfo(r, p, project)) }, label)));
     chips.replaceChildren(...(S.mode === 'tree' ? FILTERS.map(([f, label, title]) => el('button', { class: S.filter === f ? 'on' : null, title, onclick: () => ((S.filter = f), redrawDoc(), drawInfo(r, p, project)) }, label, el('span', { class: 'n' }, String(n(f))))) : []));
   }
@@ -357,9 +396,9 @@ export default function mount(host, atf) {
     if (S.mode !== 'find') return;
     const f = shownFound();
     const c = f?.counts ?? {};
-    const all = Object.values(c).reduce((a, b) => a + b, 0);
+    const all = Object.values(c).reduce((a, b) => a + b, 0) + taskHits().length;
     const chip = (k, label, n) => el('button', { class: S.src === k ? 'on' : null, onclick: () => ((S.src = k), (S.curKey = null), (body.scrollTop = 0), drawBody(), drawChips()) }, label, f?.counts ? el('span', { class: 'n' }, String(n ?? 0)) : '');
-    chips.replaceChildren(...(S.q2.trim() ? [chip('all', 'All', all), ...Object.entries(SOURCES).map(([k, label]) => chip(k, label, c[k]))] : []));
+    chips.replaceChildren(...(S.q2.trim() ? [chip('all', 'All', all), chip('tasks', 'Tasks', taskHits().length), ...Object.entries(SOURCES).map(([k, label]) => chip(k, label, c[k]))] : []));
   }
 
   function drawBody() {
@@ -377,13 +416,14 @@ export default function mount(host, atf) {
       kids = findOf(p);
     } else {
       findSig = null;
-      kids = S.mode === 'time' ? timeOf(p, timeline(p), ch) : S.mode === 'lanes' ? lanesOf(p) : treeOf(r, p, ch);
+      kids = S.mode === 'time' ? timeOf(p, timeline(p), ch) : S.mode === 'lanes' ? lanesOf(p) : S.mode === 'docs' ? docsView(p) : treeOf(r, p, ch);
     }
     body.replaceChildren(...kids);
     markShown();
     if (S.curKey) body.querySelector(`[data-key="${CSS.escape(S.curKey)}"]`)?.classList.add('cur');
     chips.style.display = S.mode === 'time' ? 'none' : '';
     q2.style.display = S.mode === 'find' ? '' : 'none';
+    dq.style.display = S.mode === 'docs' ? '' : 'none';
     main.classList.toggle('finding', S.mode === 'find');
   }
 
@@ -395,8 +435,11 @@ export default function mount(host, atf) {
       for (let x = p.tasks[id].parent; x; x = p.tasks[x]?.parent) if (!S.unfold.has(x)) return false;
       return true;
     });
-    if (!shownIds.length) return [...teamOf(p), el('div', { class: 'px-empty' }, S.filter === 'all' ? 'No tasks yet.' : 'No task is in that state.')];
-    const out = [...teamOf(p), ...shownIds.map((id) => rowOf2(p, p.tasks[id], ch))];
+    // above the tasks: the team's open items, the documents; then a heading for the tasks
+    const above = [...teamOf(p), ...docsHint(p)];
+    if (above.length) above.push(el('div', { class: 'px-day px-sect' }, 'Tasks'));
+    if (!shownIds.length) return [...above, el('div', { class: 'px-empty' }, S.filter === 'all' ? 'No tasks yet.' : 'No task is in that state.')];
+    const out = [...above, ...shownIds.map((id) => rowOf2(p, p.tasks[id], ch))];
     const parts = p.order.filter((id) => p.tasks[id].children.length && keep.has(id));
     if (parts.length) out.splice(out.findIndex((x) => x.classList.contains('px-task')), 0, el('div', { class: 'px-meta px-hint' }, `${parts.length} part${parts.length === 1 ? '' : 's'} with tasks inside: `, el('a', { onclick: () => foldAll(S.unfold.size < parts.length) }, S.unfold.size < parts.length ? 'unfold all' : 'fold all'), ' (e) · h l fold and unfold the one at the cursor'));
     return out;
@@ -439,6 +482,92 @@ export default function mount(host, atf) {
         right),
       o ? el('div', { class: `out1 ${o.kind}` }, el('span', { class: 'k' }, OUT[o.kind]), o.message) : '');
   }
+  /** The plan's documents, as the Documents view lists them (cached per plan load). */
+  let docCache = null;
+  function docList() {
+    if (!S.doc) return [];
+    if (docCache?.doc !== S.doc) docCache = { doc: S.doc, list: documents(S.doc.plan, S.doc.files ?? {}) };
+    return docCache.list;
+  }
+  /** Above the tasks: how many documents, a way to them. */
+  function docsHint(p) {
+    const n = docList().filter((d) => d.group === 'plan').length;
+    if (!n) return [];
+    return [el('div', { class: 'px-meta px-hint px-docs-hint' }, `📄 ${n} plan document${n === 1 ? '' : 's'}: `, el('a', { onclick: () => setMode('docs') }, 'the Documents view'), ' (D), with the tasks that wrote them')];
+  }
+  /**
+   * The Documents view: every document of the plan, grouped (its own, written elsewhere, only
+   * named), newest change first; each with the tasks that created, changed, attached or named
+   * it. A row opens the document; a task opens in the details; one only named can be made a
+   * plan document.
+   */
+  function docsView(p) {
+    const all = docList();
+    // its name and path, and who did what to it: task ids and titles, people, where it was named
+    const words = terms(S.dq);
+    const list = all.filter((d) => (S.dgroup === 'all' || d.group === S.dgroup) && (!words.length || ((x) => words.every((w) => x.includes(w)))(docText(d, p, who))));
+    if (!all.length) return [el('div', { class: 'px-empty' }, 'No documents yet. A plan has the ones in its documents folder (atf plan docs names it) and the ones it lists (atf plan update --doc).')];
+    const HEAD = { plan: 'Plan documents', written: 'Written elsewhere: kept, not plan documents', mentioned: 'Only named in what was said: files of the project, not plan documents' };
+    const out = [];
+    if (words.length) out.push(el('div', { class: 'px-meta px-hint' }, `${list.length} of ${all.length} by name, task or person · `, el('a', { onclick: () => searchDocs(S.dq) }, `search their content for “${S.dq.trim()}”`), ' (Enter)'));
+    if (!list.length) return [...out, el('div', { class: 'px-empty' }, 'No document by that name, task or person.')];
+    let g = null;
+    for (const d of list) {
+      if (d.group !== g && S.dgroup === 'all') out.push(el('div', { class: 'px-day px-sect' }, HEAD[(g = d.group)], el('span', { class: 'n' }, ` ${list.filter((x) => x.group === g).length}`)));
+      out.push(docRow(p, d, words));
+    }
+    return out;
+  }
+  const HOW = { created: 'wrote', changed: 'changed', attached: 'attached', mentioned: 'named' };
+  function docRow(p, d, words = []) {
+    const key = `d-${d.path}`;
+    const dir = d.folder ? (d.name.includes('/') ? d.name.slice(0, d.name.lastIndexOf('/') + 1) : '') : d.path.slice(0, d.path.lastIndexOf('/') + 1);
+    const file = d.folder ? d.name.split('/').pop() : d.path.split('/').pop();
+    // who did what to it: per task (or the coordinator's, a question's), each kind once, in order
+    const seen = new Map();
+    for (const b of d.by) {
+      const k = `${b.task ?? b.q ?? b.what ?? who(b.actor, b.person)}|${b.how}`;
+      if (!seen.has(k)) seen.set(k, { ...b, n: 0 });
+      seen.get(k).n++;
+    }
+    // a chip the filter matched (its task, title, person, where): marked
+    const hit = (b) => words.length && words.some((w) => [b.task, b.task ? p.tasks[b.task]?.title : '', who(b.actor, b.person), b.what, b.q].filter(Boolean).join(' ').toLowerCase().includes(w));
+    const chip0 = (b) => {
+      const c = chip(b);
+      if (hit(b)) c.classList.add('hit');
+      return c;
+    };
+    const chip = (b) => {
+      const tip = `${HOW[b.how]} ${b.what ? `in ${b.task ? `${b.task}'s ` : ''}${b.what}` : ''} · ${who(b.actor, b.person)} · ${when(b.ts)}${b.n > 1 ? ` (${b.n} times)` : ''}`;
+      // T3 wrote · T3 named it (hand-in) · named in question Q4 · named in a coordinator reply · lea wrote
+      if (b.task) return el('a', { class: `dc ${b.how}`, title: tip, onclick: (e) => (e.stopPropagation(), inspect(b.task)) }, el('span', { class: 'mono' }, b.task), b.how === 'mentioned' ? [' named it', b.what ? el('span', { class: 'dim' }, ` (${b.what})`) : ''] : ` ${HOW[b.how]}`);
+      if (b.q) return el('a', { class: `dc ${b.how}`, title: tip, onclick: (e) => (e.stopPropagation(), atf.openNeed?.(S.sel, { question: b.q }) || atf.openPlan(S.sel)) }, `named in ${b.what}`);
+      if (b.how === 'mentioned') return el('span', { class: `dc ${b.how}`, title: tip }, `named in ${b.what ? (/^[aeiou]/.test(b.what) ? 'an ' : 'a ') + b.what : 'the plan'}`);
+      return el('span', { class: `dc ${b.how}`, title: tip }, `${who(b.actor, b.person) || 'someone'} ${HOW[b.how]}`);
+    };
+    const last = d.last;
+    return el('div', { class: `px-docrow ${d.group}${d.file ? '' : ' gone'}`, 'data-key': key, 'data-pick': '', 'data-file': d.path, onclick: () => pickRow(key), title: d.file ? d.path : `${d.path}: not on this devpod` },
+      el('div', { class: 'th' },
+        el('span', { class: 'ic' }, '📄'),
+        el('span', { class: 'nm' }, dir ? el('span', { class: 'dir' }, marked(dir, words)) : '', el('b', {}, marked(file, words))),
+        d.listed ? el('span', { class: 'tag', title: 'listed by the plan (atf plan update --doc): in the project' }, 'listed') : '',
+        d.file ? '' : el('span', { class: 'tag gone' }, 'not here'),
+        el('span', { class: 'grow' }),
+        d.versions ? el('span', { class: 'dim', title: 'versions shared with the team' }, `${d.versions} version${d.versions === 1 ? '' : 's'} · `) : '',
+        last ? el('span', { class: 'dim', title: when(last.ts) }, `${last.actor ? `${who(last.actor, last.person)} ` : ''}${ago(last.ts)}`) : '',
+        d.group === 'mentioned' && r0(p)?.open ? el('button', { class: 'btn small', title: 'list it as a plan document: read by every new coordinator', onclick: (e) => (e.stopPropagation(), listDoc(d.path)) }, 'Make it a plan document') : ''),
+      seen.size ? el('div', { class: 'dcs' }, ...[...seen.values()].map(chip0)) : '');
+  }
+  const r0 = () => S.rows.find((x) => x.key === S.sel);
+  async function listDoc(path) {
+    try {
+      const r = await atf.act(S.sel, null, 'list-doc', path);
+      atf.toast(r.message, !r.ok);
+    } catch (e) {
+      atf.toast(e.message, true);
+    }
+    loadDoc();
+  }
   /**
    * A shared plan's Team section, above its tasks: what is open for the team (plan questions,
    * for whom or nobody's yet; conflicts; your tasks taken over), yours first. A row opens it
@@ -468,7 +597,6 @@ export default function mount(host, atf) {
           x.kind === 'question' && x.actor ? el('span', { class: 'by dim' }, `asked by ${who(x.actor, x.person)}`) : '',
           el('span', { class: 'ago dim', title: when(x.ts) }, ago(x.ts)));
       }),
-      el('div', { class: 'px-day px-sect' }, 'Tasks'),
     ];
   }
   /**
@@ -718,8 +846,18 @@ export default function mount(host, atf) {
   }
   let findSig = null;
   /** The line on top of the hits: how many, how fast, whether the plan changed since. */
+  /** The tasks the Search's words match (ids, titles, descriptions, people: here, at once). */
+  let taskFind = null;
+  function taskHits() {
+    if (!S.doc || !S.q2.trim()) return [];
+    if (taskFind?.doc !== S.doc || taskFind.q !== S.q2) {
+      const p = S.doc.plan;
+      taskFind = { doc: S.doc, q: S.q2, hits: findTasks(p, terms(S.q2), (t) => [who(t.assignee, t.owner_person), t.holder ? who(t.holder) : '', t.reviewer ? who(t.reviewer, t.reviewer_person) : '']) };
+    }
+    return taskFind.hits;
+  }
   function findHead(f) {
-    const all = Object.values(f.counts).reduce((a, b) => a + b, 0);
+    const all = Object.values(f.counts).reduce((a, b) => a + b, 0) + taskHits().length;
     const again = () => ((f.again = true), drawBody());
     return el('div', { class: 'px-meta px-hint px-fhead' },
       S.finding ? 'searching…' : [all ? `${all} found` : 'Nothing found', ` · ${f.by === 'rg' ? 'ripgrep' : 'read here'}, ${f.ms} ms`, f.more ? ' · the first 200 files shown' : ''],
@@ -729,18 +867,39 @@ export default function mount(host, atf) {
     if (!S.q2.trim())
       return [el('div', { class: 'px-find-help' },
         el('p', {}, 'Search everything in this plan:'),
-        el('ul', {}, ...[['Plan log', 'every event: what was created, said, decided, asked and answered, handed in, done'], ['Documents', 'its documents folder and the documents it lists'], ['Written files', 'what its agents wrote outside the code, each version'], ['Scratch', 'its agents’ temporary files'], ['Run output', 'what its builds, tests and commands printed']].map(([a, b]) => el('li', {}, el('b', {}, a), ` · ${b}`))),
+        el('ul', {}, ...[['Tasks', 'their ids (T3: and its parts), titles, descriptions, criteria, steps, who works on them'], ['Plan log', 'every event: what was created, said, decided, asked and answered, handed in, done'], ['Documents', 'its documents folder and the documents it lists'], ['Written files', 'what its agents wrote outside the code, each version'], ['Scratch', 'its agents’ temporary files'], ['Run output', 'what its builds, tests and commands printed']].map(([a, b]) => el('li', {}, el('b', {}, a), ` · ${b}`))),
         el('p', { class: 'dim' }, 'Every word must be there (any case); "quotes" for a phrase. ⏎ goes to the hits, j k through them, a hit opens on the right at its place.'))];
     const f = shownFound();
-    if (!f) return [el('div', { class: 'px-meta px-hint' }, 'searching…')];
-    if (f.error) return [el('div', { class: 'px-meta px-hint c-red' }, f.error), S.finding ? el('div', { class: 'px-meta px-hint' }, 'searching…') : ''];
-    const ts = terms(f.q);
-    const all = Object.values(f.counts).reduce((a, b) => a + b, 0);
-    const mine = S.src === 'all' ? all : (f.counts[S.src] ?? 0);
-    const out = [findHead(f)];
-    if (!S.finding && all && !mine) out.push(el('div', { class: 'px-meta px-hint' }, `Nothing in ${SOURCES[S.src]}, ${all} elsewhere: `, el('a', { onclick: () => ((S.src = 'all'), drawBody(), drawChips()) }, 'show all')));
+    const tk = taskHits();
     const show = (k) => S.src === 'all' || S.src === k;
-    const head = (k, n) => el('div', { class: 'px-day px-sect' }, SOURCES[k], el('span', { class: 'n' }, ` ${n}`));
+    const head = (k, n) => el('div', { class: 'px-day px-sect' }, k === 'tasks' ? 'Tasks' : SOURCES[k], el('span', { class: 'n' }, ` ${n}`));
+    // the tasks first, at once (the plan is here): by id, title, description, criteria, people
+    const tasksOf = () => {
+      if (!show('tasks') || !tk.length) return [];
+      const ts = terms(S.q2);
+      const ON = { title: '', description: 'in its description', criteria: 'in its criteria', steps: 'in its steps', people: 'by who works on it', outcome: 'in what it came to' };
+      return [head('tasks', tk.length), ...tk.map(({ id, on }) => {
+        const t = p.tasks[id];
+        const shown = t.children.length && t.rollup && !['done', 'failed', 'cancelled', 'review'].includes(t.status) ? t.rollup : t.status;
+        return el('div', { class: `px-task d0 ${shown}${t.children.length ? ' parent' : ''}`, 'data-key': `ft-${id}`, 'data-pick': id, onclick: () => pickRow(`ft-${id}`) },
+          el('div', { class: 'th' },
+            el('span', { class: 'tw' }, ''),
+            el('span', { class: 'mono id' }, marked(id, ts)),
+            el('span', { class: 'tt' }, marked(t.title, ts)),
+            ON[on] ? el('span', { class: 'dim', style: { fontSize: '11.5px' } }, ` · ${ON[on]}`) : '',
+            el('span', { class: 'grow' }),
+            t.assignee ? el('span', { class: 'who' }, marked(who(t.assignee, t.owner_person), ts)) : '',
+            el('span', { class: `chip ${shown}` }, STATE[shown] ?? shown)));
+      })];
+    };
+    if (!f) return [...tasksOf(), el('div', { class: 'px-meta px-hint' }, 'searching…')];
+    if (f.error) return [...tasksOf(), el('div', { class: 'px-meta px-hint c-red' }, f.error), S.finding ? el('div', { class: 'px-meta px-hint' }, 'searching…') : ''];
+    const ts = terms(f.q);
+    const all = Object.values(f.counts).reduce((a, b) => a + b, 0) + tk.length;
+    const mine = S.src === 'all' ? all : S.src === 'tasks' ? tk.length : (f.counts[S.src] ?? 0);
+    const out = [findHead(f)];
+    if (!S.finding && all && !mine) out.push(el('div', { class: 'px-meta px-hint' }, `Nothing in ${S.src === 'tasks' ? 'Tasks' : SOURCES[S.src]}, ${all} elsewhere: `, el('a', { onclick: () => ((S.src = 'all'), drawBody(), drawChips()) }, 'show all')));
+    out.push(...tasksOf());
     if (show('log') && f.log.total) {
       out.push(head('log', f.log.total));
       let day = null;
@@ -806,7 +965,7 @@ export default function mount(host, atf) {
       // a file: at the hit's line, its words marked (the file itself: at its first)
       const line = Number(row.dataset.line) || 0;
       const text = row.querySelector('.tx')?.textContent ?? '';
-      atf.openFile(S.sel, row.dataset.file, { replace, find: { terms: terms(S.q2), line, text: line ? text : '' } });
+      atf.openFile(S.sel, row.dataset.file, { replace, find: S.mode === 'find' ? { terms: terms(S.q2), line, text: line ? text : '' } : null });
     } else if (id && S.mode === 'lanes' && atf.openPage) showLane(id, { replace });
     else if (id) inspect(id, { replace });
     else if (S.sel) atf.openPlan(S.sel, { replace: true });
@@ -871,6 +1030,7 @@ export default function mount(host, atf) {
   atf.key('e', 'Plans: unfold or fold every part', () => S.doc && foldAll(S.unfold.size === 0));
   atf.key('t', 'Plans: Overview or Timeline', () => setMode(S.mode === 'tree' ? 'time' : 'tree'));
   atf.key('w', 'Plans: Lanes, where the time went', () => setMode(S.mode === 'lanes' ? 'tree' : 'lanes'));
+  atf.key('D', 'Plans: the plan’s documents', () => setMode(S.mode === 'docs' ? 'tree' : 'docs'));
   atf.key('/', 'Plans: search everything in this plan', () => (setMode('find'), q2.focus(), q2.select()));
   atf.key('i', 'Plans: filter the list of plans', () => (S.side || toggleSide(), filter.focus(), filter.select()));
   atf.key('J', 'Plans: the next plan', () => move(1));
@@ -891,5 +1051,5 @@ export default function mount(host, atf) {
   drawIndex();
   drawDoc();
   loadIndex();
-  return { unmount: () => (leave(), hidden.disconnect(), atf.inspector(null), (PICK = null)) };
+  return { unmount: () => (leave(), hidden.disconnect(), atf.inspector(null), (PICK = null), (OPEN = null)) };
 }

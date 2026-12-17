@@ -1,7 +1,7 @@
 // The inspector's views: a task, a plan, a task's live view, a file, a diff. Each renders
 // into the inspector's body from the page's state (ctx, from app.js) and keeps its own
 // runtime state in view.rt (a draft being written, the live view's data, …).
-import { h, ago, first, api, q, toast, docName } from './util.js';
+import { h, ago, first, api, q, toast, docName, menu } from './util.js';
 import { renderMarkdown, codeBlock, diffBlock, langOf, prose } from './viewer.js';
 
 export const STATUS_ICON = { todo: '○', in_progress: '◐', blocked: '⊘', review: '◎', done: '●', failed: '✗', cancelled: '–' };
@@ -213,6 +213,7 @@ function taskPage(tab, p) {
     heldFact(p, t, tab),
     focusFact(p, t),
     t.workspace ? h('span', { class: 'mono', title: `its directory: ${t.workspace.name}, on branch ${t.workspace.branch}` }, `⎇ ${t.workspace.branch}`) : '',
+    t.workspace ? folderOpen(p.root, t.workspace.name, { key: p.key, task: t.id, repos: (t.workspace.repos || []).map((r) => r.name) }) : '',
     modelFact(t, agent),
     t.status === 'in_progress' && t.percent != null ? h('span', {}, `${t.percent}%`) : '',
     h('span', {}, `updated ${ago(t.updated_at)} ago`),
@@ -505,21 +506,40 @@ function teamSections(p, tab = null) {
     );
   return out;
 }
+/**
+ * "Open in <workspace>" for a folder of a project (`dir`: relative to its folder), from the
+ * workspaces that open folders ("opens": ["folder"]): none installed, nothing shown. With
+ * several, the one picked last is the button and ▾ offers the others. Tasks name no workspace.
+ */
+const OPENER = 'atf.open.folder';
+function folderOpen(root, dir, opts = {}) {
+  const all = ctx.folderOpeners?.() || [];
+  if (!all.length) return '';
+  const last = localStorage.getItem(OPENER);
+  const list = [...all].sort((a, b) => (b.name === last) - (a.name === last));
+  const run = (o) => (e) => (e?.stopPropagation?.(), localStorage.setItem(OPENER, o.name), o.run(root, dir, opts));
+  const main = list[0];
+  return h('span', { class: 'opener', onclick: (e) => e.stopPropagation() },
+    h('button', { class: 'btn', title: `open ${dir || 'the project folder'} in the ${main.title} workspace (the details close)`, onclick: run(main) }, `${main.icon || '▣'} Open in ${main.title}`),
+    list.length > 1 ? h('button', { class: 'btn', title: 'open it in another workspace', onclick: (e) => (e.stopPropagation(), menu(e, list.slice(1).map((o) => ({ label: `${o.icon || '▣'} Open in ${o.title}`, run: () => run(o)() })))) }, '▾') : '');
+}
 /** A task directory's name: a click shows it in Files (a workspace that opens folders), when it is on this devpod. */
 function dirLink(p, w) {
-  return folderLink(p, w.here !== false ? w.name : null, h('span', { class: 'mono' }, w.name), w.name);
+  return folderLink(p, w.here !== false ? w.name : null, h('span', { class: 'mono' }, w.name), w.name, { key: p.key, task: w.task, repos: w.repos.map((r) => r.name) });
 }
 /**
  * A name, and after it the icon of the workspace that opens folders (Files): a click shows
  * `dir` (relative to the project folder) there. The name alone when it is not here (dir null)
  * or nothing opens folders.
  */
-function folderLink(p, dir, label, what = dir) {
-  const o = dir ? ctx.folderOpeners?.()[0] : null;
+function folderLink(p, dir, label, what = dir, opts = { key: p.key }) {
+  // the workspace picked last ("Open in … ▾", folderOpen), else the first
+  const all = dir ? ctx.folderOpeners?.() || [] : [];
+  const o = all.find((x) => x.name === localStorage.getItem(OPENER)) ?? all[0];
   const name = typeof label === 'string' ? h('span', {}, label) : label;
   if (!o) return name;
   return h('span', { class: 'withdir' }, name,
-    h('button', { class: 'diropen', title: `show ${what ? `${what} ` : ''}in ${o.title} (${dir})`, 'aria-label': `show ${dir} in ${o.title}`, onclick: (e) => (e.stopPropagation(), o.run(p.root, dir)) }, folderIcon()));
+    h('button', { class: 'diropen', title: `show ${what ? `${what} ` : ''}in ${o.title} (${dir})`, 'aria-label': `show ${dir} in ${o.title}`, onclick: (e) => (e.stopPropagation(), o.run(p.root, dir, opts)) }, folderIcon()));
 }
 /** A small folder (an outline, the text's colour). */
 function folderIcon() {
@@ -858,6 +878,10 @@ function filePage(tab, p) {
       h('button', { class: 'btn', title: 'read it again', onclick: () => ((rt.file = null), ctx.refreshTab(tab)) }, '↻'),
     ),
   );
+  // the file drawn once: a redraw (the plan changed) keeps it as it is, drawn again only
+  // when the file was read again, shown otherwise (rendered, source), the theme or a search changed
+  const key = f && !rt.error ? [rt.mode, document.getElementById('theme')?.getAttribute('href'), tab.find?.n ?? ''].join('\n') : null;
+  if (key && rt.drawn?.f === f && rt.drawn.key === key) return h('div', {}, head, rt.drawn.body);
   const body = h('div', { class: 'vbody' });
   if (rt.error) body.append(h('p', { class: 'c-red' }, rt.error));
   else if (!f) body.append(h('p', { class: 'meta' }, 'loading…'));
@@ -872,6 +896,7 @@ function filePage(tab, p) {
       requestAnimationFrame(() => goToHit(body, tab.find));
     }
   }
+  rt.drawn = key ? { f, key, body } : null;
   return h('div', {}, head, body);
 }
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

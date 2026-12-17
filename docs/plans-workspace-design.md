@@ -31,6 +31,8 @@ Three columns.
     second line (its summary when done, hand-in, question, last checkpoint). `l` / `h`
     unfold and fold (`h` on a task: to its part), `e` all. A state filter: All / Left (not
     done) / At work / Waiting (questions, reviews) / Done, with the parts above what it keeps.
+    Above the tasks (under a shared plan's Team section): how many plan documents, a link
+    to the Documents view.
   - **Timeline** (`t`): what happened, newest first, by day: tasks started, resumed, handed
     in, waiting, done, failed, cancelled (with their words), decisions, questions, warnings,
     checkpoints and other notes (the plan's and its tasks'), what tasks left (commits,
@@ -54,9 +56,31 @@ Three columns.
     tasks' time added up, a table of its tasks. Its chips show the whole plan or its last 7 days, 24 h or 3 h. The lanes keep
     the plan's order (nothing sorted by length); live, only open bars grow. Blocked
     stretches recorded before the log said on whom count as on the coordinator.
-  - **Search** (`/`, the fourth view): everything in the plan, full text, on a page of its
+  - **Documents** (`D`): every document of the plan, newest change first, in three groups:
+    **plan documents** (its documents folder's and the ones it lists, `listed`), **written
+    elsewhere** (what agents wrote outside the code: kept, not plan documents), **only
+    named** (a file of the project named in what was said, never made a plan document:
+    a result left in a hand-in, a question or a coordinator's reply). Under each, who did
+    what to it, as chips: `T3 wrote`, `T5 changed`, `T2 attached`, `T4 named it (hand-in)`,
+    `named in question Q4`, `named in a coordinator reply`; a task's chip opens the task, a
+    question's the question. Where that comes from: the harnesses' write records (a write
+    into the documents folder or a listed document: `plan.doc_written`, who and for which
+    task, no content; outside the code: `plan.file`), artifacts (`atf artifact T3 x.md`),
+    and the paths named in hand-ins, notes, questions, answers and replies (by path, by
+    its name in the folder, or by a file name only one document has). What an agent says
+    only in its terminal is not in the plan: the skill asks agents to name a document's
+    path in their message. A shared plan's documents also say how many versions. The
+    filter matches at once names and paths, and who did what to them: task ids and titles,
+    people, where one was named (`T3`, `bursar`, `hand-in`; the chips it matched marked);
+    Enter searches their content (the Search, on
+    Documents). One only named: **Make it a plan document** lists it (`list-doc`, as
+    `atf plan update --doc`, added). A document not on this devpod: struck through.
+  - **Search** (`/`, the fifth view): everything in the plan, full text, on a page of its
     own: a box, the sources with how many places each has (a click: that one only), the
     hits by source.
+    - **Tasks:** first, at once (the plan is in the page): by id (`T3`: it and its parts,
+      not T31), title, description, criteria, steps, who works on it or holds it, what it
+      came to; the id and the title first. A row opens the task.
     - **Plan log:** every event (what was created, said, decided, asked and answered,
       handed in, done), by day, newest first: the event's words, its task, who wrote it.
     - **Documents:** its documents folder and the documents it lists in the project.
@@ -112,8 +136,11 @@ Three columns.
 - The frame: `atf.inspector(el)` docks the details in a workspace's column while it is
   shown (`drawer.js` `dock`); `atf.details()` / `atf.on('details')` say what they show;
   `atf.openTask` / `openPlan` take `{replace}`.
+- **From the details:** a plan's details (a task's, a Needs-you item's) anywhere else offer
+  "▦ In Plans": the plan picked here, the task at the cursor in the Overview (`"opens":
+  ["plan"]`, `openPlan`); the details stay docked beside it, else close.
 - Keys (in the workspace only): `j k` the cursor, `l h` unfold / fold, `e` all, `t`
-  Overview / Timeline, `w` the Lanes, `/` the Search, `i` filter the plans, `J K` plans, `p` open /
+  Overview / Timeline, `w` the Lanes, `D` the Documents, `/` the Search, `i` filter the plans, `J K` plans, `p` open /
   closed / all.
 
 ## Later, if needed

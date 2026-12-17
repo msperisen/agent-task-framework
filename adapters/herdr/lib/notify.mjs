@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { listPlanIds, loadPlan, knownRoots, projectName } from '../../../src/store.mjs';
 import { userConfig } from '../../../src/changes.mjs';
 import { notify as herdrNotify, pluginStateDir, agentIndexSync } from './herdr.mjs';
@@ -118,7 +119,7 @@ const FORGET_MS = 120_000;
 // for days) keeps the code it started with. Two versions that disagree on what needs the
 // human (a paused plan, an agent's liveness) make an item come and go, and it is notified
 // again and again. So the newest code that ticked wins: an older process sits out.
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(import.meta.url));
 export const CODE_REV = (() => {
   let rev = 0;
   for (const dir of [here, path.join(here, '..', '..', '..', 'src')])

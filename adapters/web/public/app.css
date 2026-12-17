@@ -23,14 +23,15 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
+  --top-h: 38px;
   /* the terminal never leaves the panels above less than 120px (a size saved in a taller window too) */
-  display: grid; grid-template-rows: 38px minmax(0, 1fr) 5px min(var(--h-terms), calc(100vh - 163px));
+  display: grid; grid-template-rows: var(--top-h) minmax(0, 1fr) 5px min(var(--h-terms), calc(100vh - 163px));
   background: var(--crust); color: var(--fg); font: 13px/1.45 var(--ui); overflow: hidden;
 }
 /* hidden: the terminal's rows shrink to nothing (the rail brings it back) */
-body.terms-hidden { grid-template-rows: 38px minmax(0, 1fr) 0 0; }
+body.terms-hidden { grid-template-rows: var(--top-h) minmax(0, 1fr) 0 0; }
 body.terms-hidden #terminals, body.terms-hidden #term-gutter { visibility: hidden; }
-body.terms-max { grid-template-rows: 38px minmax(0, 22%) 5px minmax(0, 1fr); }
+body.terms-max { grid-template-rows: var(--top-h) minmax(0, 22%) 5px minmax(0, 1fr); }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--blue); cursor: pointer; text-decoration: none; }
@@ -281,7 +282,9 @@ body:has(#drawer.on[data-from=plans]) #plans .trow.open, body:has(#drawer.on[dat
 .drow .dstat { margin-left: auto; margin-bottom: 3px; }
 .dtabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 5px 10px; color: var(--fg-dim); }
 .dtabs button[aria-selected=true] { color: var(--fg); border-bottom-color: var(--accent); }
-.dbody { flex: 1; min-height: 0; overflow: auto; position: relative; }
+/* no scroll anchoring: a redraw (new data) rebuilds the page, and the browser's anchor
+   then moved what you read by a few pixels each time; the scroll position is kept as it is */
+.dbody { flex: 1; min-height: 0; overflow: auto; position: relative; overflow-anchor: none; }
 .dbody .list { padding: 6px 0 30px; }
 
 /* pages (task, plan) */
@@ -351,6 +354,22 @@ body:has(#drawer.on[data-from=plans]) #plans .trow.open, body:has(#drawer.on[dat
 .md code { font-family: var(--mono); font-size: .88em; background: var(--surface0); padding: .1em .35em; border-radius: 4px; }
 .md pre { background: var(--mantle); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; white-space: pre; }
 .md pre code { background: none; padding: 0; font-size: 12.5px; }
+/* a ```mermaid block drawn (mermaid.js): the diagram at its size, scrolled sideways when wider;
+   "source" shows the text instead; one that cannot be drawn shows its source and why */
+.md .mmd { position: relative; margin: .6em 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--base); }
+.md .mmd-fig { overflow-x: auto; padding: 12px; text-align: center; }
+.md .mmd-fig svg { width: 100%; max-width: var(--w, 100%); height: auto; font-family: var(--mono); }
+.md .mmd.full .mmd-fig svg { width: var(--w, 100%); max-width: none; }
+.md .mmd > pre { display: none; margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+.md .mmd.src > pre { display: block; }
+.md .mmd.src:not(.bad) > .mmd-fig { display: none; }
+.md .mmd.wait > pre { border-top: 0; border-radius: var(--radius); opacity: .7; }
+.md .mmd-tools { position: absolute; top: 4px; right: 6px; z-index: 1; display: flex; gap: 4px; }
+.md .mmd.wait .mmd-tools { display: none; }
+.md .mmd-src { font: 11px var(--mono); color: var(--fg-dim); background: var(--mantle); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; cursor: pointer; opacity: 0; transition: opacity .12s; }
+.md .mmd:hover .mmd-src, .md .mmd-src:focus-visible, .md .mmd.src .mmd-src, .md .mmd.full .mmd-src { opacity: 1; }
+.md .mmd.src .mmd-src:first-child { display: none; }
+.md .mmd-err { text-align: left; font: 12px var(--mono); color: var(--err); white-space: pre-wrap; }
 .md blockquote { border-left: 3px solid var(--surface2); margin-left: 0; padding-left: 12px; color: var(--subtext0); }
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--surface1); padding: 4px 10px; }
@@ -801,9 +820,13 @@ body.ws-other.dwide #drawer { left: 0; }
 #needs-slide.on { transform: none; visibility: visible; transition: transform .16s ease; }
 #needs-slide > #needs { flex: 1; min-height: 0; visibility: visible !important; }
 #needs-slide .hide { display: none; }
-#needs-peek { position: absolute; top: 0; bottom: 0; left: min(var(--w-needs), calc(100% - 48px)); z-index: 6; width: min(var(--w-drawer), calc(100% - var(--w-needs) - 24px)); display: flex; flex-direction: column; background: var(--base); border-left: 4px solid var(--pl, var(--surface1)); border-right: 1px solid var(--surface1); box-shadow: 14px 0 32px #0007; visibility: hidden; opacity: 0; transition: opacity .12s ease, visibility 0s .12s; }
-#needs-peek.on { visibility: visible; opacity: 1; transition: opacity .12s ease; }
+/* an item zoomed in: a card grown from its row over the dimmed page (left, width: app.js zoomPlace) */
+#needs-veil { position: absolute; inset: 0; z-index: 7; background: color-mix(in srgb, var(--crust) 62%, transparent); opacity: 0; visibility: hidden; transition: opacity .16s ease, visibility 0s .16s; }
+#needs-veil.on { opacity: 1; visibility: visible; transition: opacity .16s ease; }
+#needs-peek { position: absolute; min-height: 180px; z-index: 8; display: flex; flex-direction: column; background: var(--base); border: 1px solid var(--surface1); border-left: 4px solid var(--pl, var(--surface1)); border-radius: 8px; box-shadow: 0 18px 48px #000a; visibility: hidden; }
+#needs-peek.on { visibility: visible; }
 #needs-peek .dgrip { display: none; }
+#needs-peek .page { max-width: none; line-height: 1.55; }
 #needs-slide .close { position: absolute; top: 4px; right: 6px; z-index: 2; }
 /* search: a button (it opens the search), not a field that pretends to take typing */
 #top .search { width: auto; min-width: 0; flex: none; gap: 6px; padding: 4px 8px; }
@@ -918,9 +941,6 @@ input.vi-room { padding-right: calc(var(--vi-pr, 0px) + var(--vi-w, 0px) + 8px);
 .grp-h .cchip.cnews { flex: none; max-width: none; }
 .summary .pill.news b { color: inherit; }
 
-/* a reply opened from the top bar outside the cockpit: the same floating pane, on its own (no Needs you beside it) */
-#needs-peek.alone { left: 0; }
-
 /* a document's own images (Files: the project's png, jpg, gif, webp) */
 .md img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid var(--line); }
 
@@ -960,7 +980,7 @@ body.ws-other:not(.needs-slide) #lens { display: none; }
 .term-elsewhere { position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; text-align: center; color: var(--fg-dim); }
 /* ---------- a workspace in a window of its own (?window=<name>, docs/shells-design.md §6):
    the top bar stays (search, Needs you, focus, settings); no rail, workspace tabs or panel ---------- */
-body.solo { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: 38px minmax(0, 1fr) 0 0; }
+body.solo { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: var(--top-h) minmax(0, 1fr) 0 0; }
 body.solo #rail, body.solo #ws-tabs, body.solo #terminals, body.solo #term-gutter { display: none; }
 body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-dim); font-weight: 400; }
 .newplan .np-facts .s-done { color: var(--ok); }
@@ -1003,3 +1023,16 @@ mark.find { background: color-mix(in srgb, var(--yellow, #eed49f) 35%, transpare
 .pgrp.invites .invite-card .acts { display: flex; gap: 6px; margin-top: 3px; }
 .icompose input.invite-email { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line, var(--surface1)); padding: 6px 10px; outline: none; font: 13px/1.5 var(--ui); color: inherit; }
 .rows.invites .r { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+
+/* ---------- installed as an app, its title bar given to the page (window controls overlay):
+   the top bar sits in it, beside the window's own buttons, and moves the window ---------- */
+@media (display-mode: window-controls-overlay) {
+  body { --top-h: max(38px, env(titlebar-area-height, 38px)); }
+  body > #top {
+    padding-left: calc(env(titlebar-area-x, 0px) + 10px);
+    padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 10px);
+    -webkit-app-region: drag; app-region: drag;
+  }
+  #top button, #top a, #top input, #top nav, #top .lens, #top .me, #top .summary, #top .conn { -webkit-app-region: no-drag; app-region: no-drag; }
+}
+#fullscreen svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }

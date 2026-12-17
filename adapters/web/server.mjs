@@ -55,6 +55,8 @@
 //                           their files are served at /ws/<name>/<file>
 //   *    /api/ws/<name>/<route>  a workspace's own routes (its server.mjs: {'GET tree': fn}),
 //                           behind the same sign-in and checks
+//   *    /app/<name>/…      a workspace's app of its own (its server.mjs's export `app`):
+//                           pages, requests and WebSockets, e.g. proxied to a program it runs
 //   GET  /api/search        the closed plans, for the search: their tasks (id, title, status)
 //                           and documents (the open ones come with the overview)
 //   GET  /api/harness       ?root&plan   what can run its coordinator: the harnesses, their
@@ -74,6 +76,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { knownRoots, listPlanIds, readEvents, eventsPath, readConfig, initRoot, resolveActor } from '../../src/store.mjs';
@@ -98,6 +101,7 @@ import { sessionsBackend, sessionsLiveness, sessionAgent, socketPath, ensureDaem
 import { startSupervisor } from '../../src/supervisor.mjs';
 import { planCache as newPlanCache } from '../../src/plancache.mjs';
 import { wsAccept } from './ws.mjs';
+import { proxyTo } from './proxy.mjs';
 import { relay } from './relay.mjs';
 import { herdrSocket, herdrWatch } from './herdr.mjs';
 import { fork } from 'node:child_process';
@@ -158,6 +162,8 @@ export function pageSig(workspaceDirs = []) {
 const SESSIONS_CLI = path.resolve(HERE, '../../bin/atf-sessions.mjs');
 const ATF_CLI = path.resolve(HERE, '../../bin/atf.mjs');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
+const gzipped = new Map(); // a vendor file → {tag, data}: compressed once
+
 
 /** The token in the URL atf-web prints: ~/.config/atf/web-token (0600), made once. */
 export function webToken(file = path.join(userConfigDir(), 'web-token')) {
@@ -893,7 +899,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
           const settings = workspaceSettings(name, String(m.title || name).slice(0, 40), m.settings);
           decls.set(name, settings);
           if (!all && off.includes(name)) continue;
-          out.set(name, { name, dir, order: Number.isFinite(m.order) ? m.order : 100, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => k === 'file' || k === 'folder') : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
+          out.set(name, { name, dir, order: Number.isFinite(m.order) ? m.order : 100, off: off.includes(name), search: !!m.search, terminals: !!m.terminals, opens: Array.isArray(m.opens) ? m.opens.filter((k) => ['file', 'folder', 'plan'].includes(k)) : [], settings: settings.map(({ ws, group, path: _p, ...d }) => ({ key: _p[3], ...d })), server: fs.existsSync(path.join(dir, 'server.mjs')) ? path.join(dir, 'server.mjs') : null, title: String(m.title || name).slice(0, 40), icon: String(m.icon || '▣').slice(0, 4), version: String(m.version || ''), source: place.source, client: `/ws/${name}/client.mjs` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
@@ -910,6 +916,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
    * projects, a project's folder (checked), its plans.
    */
   const wsRoutes = new Map();
+  const wsApps = new Map(); // a workspace's app (its server.mjs's export `app`): {request, upgrade}
   const serverApi = {
     version: 1,
     projects: () => roots().map((r) => ({ root: r, dir: path.dirname(r), name: path.basename(path.dirname(r)) })),
@@ -921,6 +928,17 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     // a plan's people (docs/team-plans.md), as the cockpit has them: {me, names, persons, shared (its sync), …}
     team: (root, id) => teamOf(known(root), id, plan(known(root), id)),
     log: (m) => log(m),
+    // a reverse proxy to a server on this machine, for `app` (./proxy.mjs)
+    proxy: (o) => proxyTo(o),
+    // the atf CLI in a known project, as the human (what they could type): its --json answer;
+    // a failure throws with atf's message. E.g. cli(root, ['add', 'Fix it'], {plan})
+    cli: async (root, args, { plan = null } = {}) => {
+      const r0 = known(root);
+      if (!Array.isArray(args) || !args.every((x) => typeof x === 'string')) throw Object.assign(new Error('cli: args must be strings'), { status: 400 });
+      const r = await atfCli(args, { cwd: path.dirname(r0), env: { ATF_DIR: r0, ...(plan ? { ATF_PLAN: String(plan) } : {}), ATF_ACTOR: HUMAN, ATF_ROLE: 'human' } });
+      if (r?.error) throw Object.assign(new Error(r.error), { status: 400 });
+      return r;
+    },
   };
   /**
    * A workspace's own sessions (docs/workspaces.md, `atf.sessions` on the server): a
@@ -986,15 +1004,20 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
     };
   };
 
+  const wsLoading = new Map(); // name → the promise of its routes, while its server.mjs loads
   async function routesOf(name) {
     if (!workspaces().servers.has(name)) return null; // none, or switched off
     if (wsRoutes.has(name)) return wsRoutes.get(name);
+    // loaded once, also when several requests come at once (an app's page loads many files)
+    if (!wsLoading.has(name)) wsLoading.set(name, loadRoutes(name).finally(() => wsLoading.delete(name)));
+    return wsLoading.get(name);
+  }
+  async function loadRoutes(name) {
     const file = workspaces().servers.get(name);
     let routes = null;
     if (file) {
       const mod = await import(new URL(`file://${file}`).href);
-      routes =
-        (await mod.default({
+      const api = {
           ...serverApi,
           name,
           sessions: wsSessions(name),
@@ -1011,11 +1034,23 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
             const d = workspaces({ all: true }).decls.get(name) || [];
             return d.length ? workspaceValues(d, root ? known(root) : null, { secrets: true }) : {};
           },
-        })) || {};
+        };
+      routes = (typeof mod.default === 'function' && (await mod.default(api))) || {};
+      if (typeof mod.app === 'function') wsApps.set(name, (await mod.app(api)) || null);
     }
     wsRoutes.set(name, routes);
     return routes;
   }
+  /** A workspace's app ({request, upgrade}), or null: none, or the workspace is off. */
+  async function appOf(name) {
+    if (!(await routesOf(name))) return null;
+    return wsApps.get(name) || null;
+  }
+  /** /app/<name>/<rest> → [name, rest with the query], or null. */
+  const appPath = (u) => {
+    const m = /^\/app\/([a-z0-9-]+)(\/.*)?$/.exec(u.pathname);
+    return m ? [m[1], (m[2] || '/') + u.search] : null;
+  };
 
   // ---------- new plans (the New plan page) ----------
   const tilde = (p) => (p === '~' ? os.homedir() : String(p).startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
@@ -1785,6 +1820,19 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('Open the URL with the token that atf-web printed (atf-web url shows it again).\n');
     }
+    const ap = appPath(url);
+    if (ap) {
+      if (!sameOrigin(req)) return json(res, 403, { error: 'cross-origin request' });
+      try {
+        const a = await appOf(ap[0]);
+        if (!a?.request) return json(res, 404, { error: `no app in workspace ${ap[0]}` });
+        return await a.request(req, res, ap[1]);
+      } catch (e) {
+        log(`workspace ${ap[0]}: its app failed: ${e.message}`);
+        if (!res.headersSent) return json(res, e.status || 500, { error: e.message });
+        return res.end();
+      }
+    }
     if (url.pathname.startsWith('/api/')) {
       if (!sameOrigin(req)) return json(res, 403, { error: 'cross-origin request' });
       try {
@@ -1821,7 +1869,23 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const attrs = `${web.vi_mode === true ? ' data-vi="on"' : ''}${pre ? ` data-prefix="${pre}"` : ''}`;
         if (attrs) data = data.replace('<body>', `<body${attrs}>`);
       }
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      const head = { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' };
+      // third-party files (vendor/): unchanged ones not sent again (ETag), large ones
+      // compressed (mermaid: 6 MB through the tunnel otherwise)
+      if (rel.startsWith('vendor/')) {
+        const st = fs.statSync(file, { throwIfNoEntry: false });
+        const tag = st && `"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`;
+        if (tag) head.ETag = tag;
+        if (tag && req.headers['if-none-match'] === tag) return res.writeHead(304, head).end();
+        if (data.length > 64 << 10 && /\bgzip\b/.test(req.headers['accept-encoding'] || '') && /\.(m?js|css)$/.test(file)) {
+          let z = gzipped.get(file);
+          if (z?.tag !== tag) gzipped.set(file, (z = { tag, data: zlib.gzipSync(data) }));
+          head['Content-Encoding'] = 'gzip';
+          head.Vary = 'Accept-Encoding';
+          data = z.data;
+        }
+      }
+      res.writeHead(200, head);
       res.end(data);
     });
   });
@@ -1849,8 +1913,24 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
   // every socket, upgraded ones (terminals) included: close() ends them all
   const sockets = new Set();
   server.on('connection', (sk) => (sockets.add(sk), sk.on('close', () => sockets.delete(sk))));
-  server.on('upgrade', (req, sock) => {
-    if (!hostOk(req) || !cookieOk(req) || !sameOrigin(req) || req.url !== '/ws') return sock.destroy();
+  server.on('upgrade', async (req, sock, head) => {
+    if (!hostOk(req) || !cookieOk(req) || !sameOrigin(req)) return sock.destroy();
+    if (req.url !== '/ws') {
+      // a workspace's app (a WebSocket of its own, under /app/<name>/)
+      let ap = null;
+      try {
+        ap = appPath(new URL('http://x' + (req.url.startsWith('/') ? req.url : '/' + req.url)));
+      } catch {}
+      if (!ap) return sock.destroy();
+      try {
+        const a = await appOf(ap[0]);
+        if (!a?.upgrade) return sock.destroy();
+        return a.upgrade(req, sock, head, ap[1]);
+      } catch (e) {
+        log(`workspace ${ap[0]}: its app failed: ${e.message}`);
+        return sock.destroy();
+      }
+    }
     if (relayReady && relayProc?.connected) {
       sock.pause();
       relayStats.handed++;

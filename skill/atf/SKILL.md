@@ -76,6 +76,10 @@ For each task:
 4. Record outputs as you produce them:
    `atf artifact T3 src/auth/callback.ts` · `atf artifact T3 abc1234 --kind commit` ·
    `atf artifact T3 feature/login --kind branch` (reviewers open these directly)
+   A document you wrote or changed (a plan document, a report, notes): name it by its path
+   in your message (`atf done`, `atf review`, a question), not only in your terminal: what
+   is said only there is not in the plan, and its Documents view links it to your task
+   from the message.
    Something running longer than your command (in the background, or output you check
    later, e.g. a server log)? Register what you watch: `atf artifact T3 <file> --live`.
    Run builds, tests and pipeline checks as you normally would: the board sees them.
@@ -105,8 +109,28 @@ For each task:
    - `atf fail T3 -m "<what was tried, why it failed>"`: cannot be done as specified.
    **Start every message with one short sentence** (the result, or the question itself),
    then the details: overviews show only that first sentence. Messages, notes and
-   descriptions are shown as Markdown: in a long one, use a list for several points and a
+   descriptions are shown as Markdown, and a person reads them: **anything longer than two
+   or three sentences is formatted**, never one run-on line: short paragraphs (a blank line
+   between), a list for several points (what changed, what was verified, what waits), a
    fenced code block for commands, code or output; no headings or tables in short messages.
+   **A flow, a sequence of calls, states or how parts depend on each other is quicker seen
+   than read: draw it** as a ```` ```mermaid ```` block (`flowchart LR`, `sequenceDiagram`,
+   `stateDiagram-v2` …), in messages and documents alike; the human's web UI draws it.
+   Keep it small (a dozen boxes at most, short labels), and still say the point in words:
+   in a terminal it is only its source.
+   Pass several lines through stdin with `-` (also `--relay -`, `--desc -`, and `-` in
+   place of the text: `atf plan ask -`, `atf note T3 -`): a quoted
+   heredoc keeps backticks and `$` as written, which a `"…"` argument would run or expand:
+   ````sh
+   atf done T3 -m - <<'EOF'
+   Login uses cookie sessions now; all auth tests pass.
+
+   - `src/auth.mjs`: the session cookie (httpOnly, 7 days)
+   - `test/auth.test.mjs`: login, logout, expiry
+
+   Verified with `npm test -- auth` (12 passed).
+   EOF
+   ````
 7. **Started early?** If your task depends on unfinished tasks and you were told to start
    early (`atf start <id> --early`), do only what does not need them. Then write a
    checkpoint and `atf block <id> --on <deps> -m "<what you need>"`.
@@ -163,8 +187,10 @@ show it, or they ask you). Two rules make that work:
   A turn you were woken for, that ends with nothing for them, adds nothing. `atf wait`
   reminds you when the human spoke and got no answer through ATF.
   What you write there (replies, questions, notes, instructions) is shown as Markdown:
-  the answer or the question in the first sentence; when it is long, a list for its
-  points and a fenced code block for commands or code, so it is quick to read.
+  the answer or the question in the first sentence; when it is longer than two or three
+  sentences, short paragraphs, a list for its points and a fenced code block for commands
+  or code, so it is quick to read (several lines: `-m -` and a heredoc, as in the
+  subagent part, step 6).
 - **Your last message of a turn is for the human**, who reads your chat when they come
   by: what you decided or did (one or two lines), then what waits for them, each item
   with its task id and the question in a few words ("T5: approve the SQLite order
@@ -186,12 +212,15 @@ show it, or they ask you). Two rules make that work:
    status). They outlive the plan and carry the knowledge across coordinator sessions.
    **Plan documents go in the plan's documents folder** (`atf plan docs` names it, once
    the plan exists): call notes, summaries for meetings, requirements, approaches, design,
-   decisions, in any format, with subfolders as you like (`calls/2026-12-03-team-a.md`).
+   decisions, in any format, with subfolders as you like (`calls/2026-12-03-team-a.md`);
+   diagrams as ```` ```mermaid ```` blocks in the Markdown (step 6), not as pictures.
    Everything there is a plan document, listed by `atf plan show`, read by every new
    coordinator, shared with the plan: nothing to attach. Never leave such a document
    elsewhere on disk. Documents that ship with the code (README, API docs) belong in the
    repo; moving a plan document there is work the human asks for. Documents that exist
-   already in the project can be listed instead: `--doc <path>`.
+   already in the project can be listed instead: `--doc <path>`. Telling the human about a
+   document (a question, an answer, a checkpoint)? Name its path there: what you say only
+   in your terminal is not in the plan.
    Your harness records what you and your agents write elsewhere, outside the code (`atf
    plan files`, also in `atf plan show`): it is kept, but it is not a plan document. When
    one of those is worth keeping as one, suggest moving it into the documents folder; the

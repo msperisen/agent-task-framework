@@ -3,6 +3,8 @@
 // on where the human clicked. v2 (SPEC §12): what the human writes goes to the
 // coordinator, which decides; only approving a review and finishing the human's own
 // tasks take effect directly.
+import fs from 'node:fs';
+import path from 'node:path';
 import { HUMAN, TERMINAL, holdWithParts, partsSaid } from './core.mjs';
 import { transact, resolveActor, reviewEvents, loadPlan } from './store.mjs';
 import { answerPermission } from './permissions.mjs';
@@ -30,7 +32,7 @@ export function saveCoordinatorHarness(root, planId, { kind, model, thinking }, 
 /** Why a shared plan is not paused (atf-web, the board, atf plan status). */
 export const SHARED_NO_PAUSE = (title) => `"${title}" is shared: it is not paused (that would be for everyone). Out of your way: hide it in atf-web (yours only); on hold for the team: say so in a note`;
 
-export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'hold', 'taken-seen', 'resolve-conflict', 'share-anyway'];
+export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 'finish', 'close-plan', 'reopen-plan', 'pause-plan', 'resume-plan', 'allow', 'deny', 'answer-question', 'question-for', 'drop-question', 'task-for', 'hold', 'taken-seen', 'resolve-conflict', 'share-anyway', 'list-doc'];
 
 /**
  * Do `action` on plan `planId` as the human. Returns {ok, message} (message: what to tell
@@ -57,6 +59,8 @@ export const ACTIONS = ['approve', 'changes', 'note', 'plan-note', 'plan-seen', 
  *                                 it), or null (nobody's)
  *   taken-seen {task}            you saw that someone took your task over: off "needs you"
  *   resolve-conflict {id, message?}  a conflict (C1, src/sync.mjs): checked, settled
+ *   list-doc   {message}         a file of the project (its path there) listed as a plan document
+ *                                 (as atf plan update --doc, added to the list)
  *   share-anyway {id}            a document or recorded write held back as a possible secret
  *                                 (src/secrets.mjs; id: its path): no secret, shared as it is
  */
@@ -181,6 +185,16 @@ export function humanAction(root, planId, action, opts = {}, actor = humanActor(
       if (!['completed', 'failed', 'cancelled'].includes(status)) return { ok: false, message: `a plan closes as completed, failed or cancelled, not ${status}` };
       if (!['active', 'paused'].includes(st.status)) return { ok: false, message: `${st.title} is already ${st.status}` };
       return write([{ type: 'plan.status', data: { status, message: text || 'closed by the human' } }], `closed "${st.title}"`);
+    }
+    case 'list-doc': {
+      const proj = path.dirname(path.resolve(root));
+      const abs = path.resolve(proj, text);
+      if (!text || !abs.startsWith(proj + path.sep)) return { ok: false, message: 'which file of the project?' };
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return { ok: false, message: `${text}: no such file in the project` };
+      const rel = path.relative(proj, abs).split(path.sep).join('/');
+      const docs = st.docs ?? [];
+      if (docs.some((d) => path.resolve(proj, d) === abs) || (st.documents ?? []).includes(rel)) return { ok: false, message: `${rel} is a plan document already` };
+      return write([{ type: 'plan.updated', data: { docs: [...docs, rel] } }], `${rel}: a plan document now, read by every new coordinator`);
     }
     case 'pause-plan':
       if (st.status !== 'active') return { ok: false, message: `${st.title} is ${st.status}, not active` };

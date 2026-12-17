@@ -283,3 +283,28 @@
 .px-lp-t tr.go:hover td { background: var(--surface0); }
 .px-lp-t i.sg { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 .px-lp-brief p { margin: 0 0 6px; line-height: 1.5; }
+
+/* the Documents view: a document per row, the tasks that wrote, changed, attached or named it below */
+.px-docrow { padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.px-docrow:hover { background: var(--surface0); }
+.px-docrow.cur { box-shadow: inset 3px 0 0 var(--accent); background: var(--surface0); }
+.px-docrow .th { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.px-docrow .ic { flex: none; width: 16px; text-align: center; }
+.px-docrow .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.px-docrow .nm .dir { color: var(--subtext0); }
+.px-docrow .grow { flex: 1; }
+.px-docrow .dim { flex: none; color: var(--subtext0); font-size: 11.5px; }
+.px-docrow .tag { flex: none; font-size: 10.5px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--surface1); color: var(--subtext0); }
+.px-docrow .tag.gone { border-style: dashed; }
+.px-docrow.gone .nm { color: var(--subtext0); text-decoration: line-through; text-decoration-color: var(--surface2); }
+.px-docrow .btn.small { flex: none; font-size: 11.5px; padding: 1px 8px; }
+.px-docrow .dcs { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 0 24px; }
+.px-docrow .dc { font-size: 11.5px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--surface1); color: var(--subtext1, var(--fg)); white-space: nowrap; }
+.px-docrow a.dc { cursor: pointer; }
+.px-docrow a.dc:hover { border-color: var(--accent); }
+.px-docrow .dc.created { border-color: color-mix(in srgb, var(--green) 50%, transparent); }
+.px-docrow .dc.changed { border-color: color-mix(in srgb, var(--blue) 50%, transparent); }
+.px-docrow .dc.attached { border-color: color-mix(in srgb, var(--mauve, var(--accent)) 50%, transparent); }
+.px-docrow .dc.mentioned { border-style: dashed; }
+.px-docs-hint a { cursor: pointer; }
+.px-docrow .dc.hit { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: var(--accent); }

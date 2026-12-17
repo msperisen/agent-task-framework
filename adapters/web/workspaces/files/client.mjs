@@ -133,13 +133,13 @@ function fileHit(file, project, run) {
  * opts.diff {key, task}: with that task's diff of it shown (task null: the plan's).
  */
 export const openFile = (atf, root, file, opts) => openIn(atf, root, file, opts);
+/** A folder of a project (a task directory, a repository; "opens": ["folder"]): shown open and selected in the tree. */
+export const openFolder = (atf, root, dir, opts) => openIn(atf, root, dir, { ...opts, folder: true });
 async function openIn(atf, root, file, opts = null) {
   pending = { root, file, opts };
   await atf.switchTo('files');
   if (instance && pending) instance.openAt(root, file, opts), (pending = null);
 }
-/** A folder of a project shown in the tree, unfolded and selected ("opens": ["folder"]: a task's directory). */
-export const openFolder = (atf, root, dir) => openIn(atf, root, dir, { folder: true });
 
 // the layout (the explorer's width, shown or hidden): atf.layout.files.*, what "Reset the
 // layout" resets (the keys before it: atf.files.width / .side, taken over once)
@@ -270,7 +270,7 @@ export default function mount(host, atf) {
     if (root !== S.root) setRoot(root, true);
     if (opts?.folder) {
       // a folder: it and the ones above it unfolded, it selected and in view
-      const parts = path.split('/');
+      const parts = path ? path.split('/') : []; // '': the project folder itself
       for (let i = 1; i <= parts.length; i++) {
         const d = parts.slice(0, i).join('/');
         if (!S.open.has(d)) (S.open.add(d), S.dirs.has(d) || loadDir(d));
@@ -1239,9 +1239,9 @@ export default function mount(host, atf) {
     const drow = dv?.rows?.[dv.cur ?? 0];
     const line = dv ? (drow ? drow.nw ?? drow.old ?? null : null) : source && text ? S.cursor.get(path) || 1 : null;
     const at = marked(path, lines, source, !!dv); // a selection, a range of lines, blocks of rendered Markdown
-    const box = el('textarea', { class: 'fx-field', rows: '3', placeholder: 'your question…' });
+    const field = el('textarea', { class: 'fx-field', rows: '3', placeholder: 'your question…' });
     const send = () => {
-      const q = box.value.trim();
+      const q = field.value.trim();
       if (!q) return;
       let msg = `About the file ${path} (in ${S.root})`;
       if (at) msg += at.msg;
@@ -1262,7 +1262,7 @@ export default function mount(host, atf) {
     };
     const at0 = box();
     const close = () => (wrap.remove(), at0.querySelector('.fx-body')?.focus({ preventScroll: true }));
-    box.addEventListener('keydown', (e) => {
+    field.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter' && !e.shiftKey) e.preventDefault(), send();
       else if (e.key === 'Escape') e.preventDefault(), close();
@@ -1271,10 +1271,10 @@ export default function mount(host, atf) {
       'div',
       { class: 'fx-ask' },
       el('div', { class: 'fx-meta' }, `Ask ${to.coordinator} (${to.title}) about ${path}${at ? `, ${at.label}` : line ? `, line ${line}` : ''}`, el('span', { class: 'grow' }), '⏎ send · shift+⏎ new line · esc cancel'),
-      box,
+      field,
     );
     box().querySelector('.fx-head').after(wrap);
-    box.focus();
+    field.focus();
   }
 
   /**

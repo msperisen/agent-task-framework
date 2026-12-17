@@ -287,6 +287,13 @@ function foldInto(plan, events) {
             }
           break;
         }
+        case 'plan.doc_written': {
+          // a plan document written by a coordinator or agent (src/writes.mjs): who, for which task
+          if (!d.path) break;
+          plan.docwrites ??= {};
+          (plan.docwrites[d.path] ??= []).push({ seq: ev.seq, ts: ev.ts, actor: ev.actor?.id ?? null, ...personOf(ev), task: d.task ?? null, sha: d.sha ?? null });
+          break;
+        }
         case 'plan.doc_saved':
         case 'plan.doc_deleted': {
           // a shared plan's document versions (src/docsync.mjs): the content by its sha256, the

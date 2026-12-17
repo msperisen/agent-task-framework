@@ -9,11 +9,12 @@
 import { exec } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { userConfigDir } from '../config.mjs';
 import { readConfigFile } from '../toml.mjs';
 import { connect } from '../pg/client.mjs';
 
-const SCHEMA = path.join(path.dirname(new URL(import.meta.url).pathname), 'postgres.sql');
+const SCHEMA = path.join(path.dirname(fileURLToPath(import.meta.url)), 'postgres.sql');
 export const schemaSql = () => fs.readFileSync(SCHEMA, 'utf8');
 
 /** [team] in your config. */

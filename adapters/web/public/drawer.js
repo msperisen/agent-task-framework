@@ -17,7 +17,8 @@ import { h, store, pressing, afterPress } from './util.js';
  * (a Needs-you item's task, its live runs, …), or undefined. An item and its tabs are one
  * step: switching between them is not a step back, ‹ leaves them for what was before.
  */
-export function createDrawer({ host, render, head, onChange = () => {}, storeKey = 'drawer', nav = true, origin = () => undefined, beside = () => null, via = () => undefined }) {
+export function createDrawer({ host, render, head, onChange = () => {}, storeKey = 'drawer', nav = true, origin = () => undefined, beside = () => null, via = () => undefined, leave = null }) {
+  // leave(done): how it goes away (an animation), then done() hides it (unless opened again meanwhile)
   // nav: false for a second panel beside another (Needs you's details outside the cockpit):
   // not in the browser's history, not remembered, no width toggle
   const views = new Map(); // key -> view {key, kind, ..., rt}; kept while in the stack
@@ -89,9 +90,13 @@ export function createDrawer({ host, render, head, onChange = () => {}, storeKey
     hide();
   }
   function hide() {
-    host.classList.remove('on');
-    body.replaceChildren();
-    body.dataset.key = '';
+    const gone = () => {
+      if (stack.length) return; // opened again meanwhile
+      host.classList.remove('on');
+      body.replaceChildren();
+      body.dataset.key = '';
+    };
+    leave && host.classList.contains('on') ? leave(gone) : gone();
     save();
     onChange();
   }

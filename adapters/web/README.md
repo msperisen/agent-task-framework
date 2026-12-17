@@ -120,12 +120,14 @@ Plans that need you come first, then those at work, then the quiet ones.
   questions, reviews, a coordinator waiting, a command waiting for your approval, a plan
   without a coordinator, a task in progress that no agent runs any more (no session and
   nothing happening for 10 minutes), an idle agent, failures. Answers, change requests
-  and closing notes are written right there (`⌘/ctrl+⏎` sends). Clicking an item shows
-  it in the details: the question, review, failure or command in full, its context (the
-  task's steps, its last run, its agent; who waits on a task of yours) and its actions;
-  tabs lead on to the task, its live runs and changes (or the plan, its log, changes, diff),
-  the item staying the first tab while you go through them: the item and its tabs are one
-  step back (`‹`, the browser's back: to what was shown before the item). A coordinator waiting at its prompt
+  and closing notes are written right there (`⌘/ctrl+⏎` sends). Clicking an item
+  (or one of Your tasks) **zooms it in**: it grows from its row into a card over the dimmed
+  page, as wide as a page reads: the question, review, failure or command in full, its
+  context (the task's steps, its last run, its agent; who waits on a task of yours) and its
+  actions; tabs in it lead on to the task, its live runs and changes (or the plan, its log,
+  changes, diff), the item staying the first tab (`‹` back to it). `esc`, a click on the
+  dimmed page or `×` shrinks it back into its row (the row keeps the cursor); handled, it
+  goes by itself. The details under it stay as they were. A coordinator waiting at its prompt
   opens its terminal.
 - **Permission requests**: an agent's harness (Copilot, opencode) asks whether it may run something:
   Allow, Allow for session (that command, e.g. all `npm` commands, or all file changes, not
@@ -158,6 +160,11 @@ Plans that need you come first, then those at work, then the quiet ones.
   state is beside its tabs: the dot of the Plans view with its status in words ("in
   progress · no agent runs it", "todo · waits on T13.1.1", "2 working · 0/2 parts done"). `esc`
   closes them, `‹` and the browser's back go to what they showed before.
+- **Diagrams:** a ```` ```mermaid ```` block (a flowchart, a sequence diagram …) is drawn
+  wherever Markdown is shown: documents, files, Needs-you items, notes, descriptions. It
+  fits the width ("actual size" shows it at its size, scrolled sideways), "source" shows
+  its text, one that cannot be drawn shows its source and why. In the theme's colours;
+  nothing in a diagram can run script or load anything.
 - **Terminal**, across the bottom: the terminal shown, under a title saying whose it is
   (plan › Coordinator, or plan › task · agent); beside it the list of all terminals, per
   plan, its coordinator first (or "not running"). Big enough to follow a conversation and
@@ -240,7 +247,11 @@ leave it in each.
   Done; a shared plan also Mine / Nobody's, each task saying who holds it, people named as
   everywhere in the cockpit, and above its tasks a Team section: open plan questions,
   conflicts, your tasks taken over, each opening as in Needs you), or the **Timeline** (`t`): what happened by day, newest first (started, handed in,
-  done with its words, decisions, questions, commits), or the **Lanes** (`w`): where the time went, each task's time waiting to start, at work, blocked (on whom), in review and quiet at work on a time axis, with the longest of each above (the whole plan or its last 7 days, 24 h, 3 h), or **Search** (`/`): everything in
+  done with its words, decisions, questions, commits), or the **Lanes** (`w`): where the time went, each task's time waiting to start, at work, blocked (on whom), in review and quiet at work on a time axis, with the longest of each above (the whole plan or its last 7 days, 24 h, 3 h), or the **Documents** (`D`): every
+  document of the plan (its own, written elsewhere, files only named in a hand-in, a
+  question or a reply), each with the tasks that wrote, changed, attached or named it, a
+  filter on their names (Enter: their content), and one only named made a plan document
+  with a click, or **Search** (`/`): its tasks (by id, title, description, people) and everything in
   the plan, full text: its log (every event), its documents, the files its agents wrote,
   its scratch folder and its runs' output, by source with counts; every word in a file or
   an event, any case, `"quotes"` for a phrase; a hit opens on the right at its line, the

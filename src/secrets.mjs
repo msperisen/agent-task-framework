@@ -146,7 +146,7 @@ export function heldSaid(h) {
 // events: what is written into a shared plan's log goes to everyone. Their free text is
 // checked (both scanners where gitleaks is installed, else ATF's patterns): a secret stops
 // the write, with what to do. ATF_ALLOW_SECRET=1 (atf --allow-secret) writes it anyway.
-const NO_TEXT = new Set(['plan.doc_saved', 'plan.doc_deleted', 'plan.file', 'plan.conflict', 'plan.shared', 'repo.snapshot']);
+const NO_TEXT = new Set(['plan.doc_saved', 'plan.doc_deleted', 'plan.doc_written', 'plan.file', 'plan.conflict', 'plan.shared', 'repo.snapshot']);
 const texts = (v, out = []) => {
   if (typeof v === 'string') {
     if (v.length >= 8) out.push(v);

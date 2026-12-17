@@ -391,6 +391,7 @@ Third-party files in the browser, each copied into `vendor/` with its licence fi
 | @xterm/addon-webgl | 0.19.0 | MIT | renderer; draws box-drawing characters itself (lines without gaps), faster |
 | JetBrains Mono | 2.304 | SIL OFL 1.1 | font, full character set (from JetBrains' release; a Latin-only subset lacks box drawing) |
 | marked | 18.3.0 | MIT | Markdown to HTML (plan documents, the file viewer); its output goes through our allowlist sanitizer |
+| mermaid | 12.4.1 | MIT | diagrams in Markdown (```` ```mermaid ````): the single-file build `mermaid.min.js`, loaded on first use; it bundles d3 (ISC), dagre (MIT), DOMPurify (Apache-2.0 / MPL-2.0) and others, their notices kept in the file |
 | highlight.js | 11.12.0 | BSD-3-Clause | syntax highlighting: the ES "common" bundle plus Dockerfile, Gradle, Groovy, Scala, protobuf, PowerShell, nginx grammars |
 | Catppuccin palette | — | MIT | colours (values only) |
 
@@ -449,6 +450,15 @@ its own. Core changes land in `src/` in a form the CLI and the board use too.
   kept; links only to http(s), mailto, anchors and relative paths; images are not loaded
   (their text instead). A repository's document must not run script in a page that can
   act as the human.
+  **Mermaid diagrams** (```` ```mermaid ```` blocks) are drawn wherever Markdown is shown:
+  the viewer, Files, Plans' documents, Needs-you items, notes, descriptions. Mermaid is
+  loaded the first time a diagram is shown (6 MB; served gzipped, 1.6 MB, and not again
+  while unchanged: an ETag on `vendor/`). It runs in its strict mode without HTML labels
+  (a diagram's own `%%{init}%%` cannot change that), and its SVG is cleaned again: no
+  script, foreignObject, images, links or event attributes, CSS that loads nothing. A
+  diagram fits the width ("actual size" scrolls it sideways); "source" shows its text;
+  one that cannot be drawn shows its source and mermaid's error. Drawn diagrams are kept
+  per theme, so a redraw shows them at once; a one-line row says `[diagram]`.
 - **Notifications:** the texts and identities moved from the herdr adapter to
   `src/notify.mjs` (`describe`, `keyOf`), so herdr and the web say the same. The page
   notifies each new item once (live items after 5 s), through the browser's
@@ -518,10 +528,13 @@ runs: no task in progress that nobody works on.
   progress with the most urgent dot.
 - **Needs you** (left, top): what needs the human now, per plan, each with its action
   at hand; answers, change requests and closing notes are written right there. An item
-  opens in the details as itself (not its task): what it is in full, its context, its
-  actions, then tabs to the task, Live, Changes (an item of the plan: Plan, Log, Changes,
-  Diff), the item staying the first tab in those views (they remember it: `via`); the item
-  and its tabs are one step (switching tabs adds none, back leaves them all); once handled it stays, greyed, saying so. Besides the
+  **zooms in** as itself (not its task): it grows from its row into a card over the dimmed
+  page (the list is where you read and decide, so the reading happens there, not in a panel
+  beside it): what it is in full, its context, its actions, then tabs to the task, Live,
+  Changes (an item of the plan: Plan, Log, Changes, Diff), the item staying the first tab in
+  those views (they remember it: `via`). `esc`, a click on the dimmed page, `×` shrink it
+  back into its row; handled, it goes by itself; the overview is the resting state, an item
+  is zoomed in only while you look into it. Besides the
   plan's attention: commands held for the human's approval (from the live glance) and
   orphaned tasks (below). **Your tasks** below it, a panel of its own: what the human
   will have to do eventually, not now.
@@ -567,8 +580,7 @@ runs: no task in progress that nobody works on.
   foreground process group (`ps -o tpgid`) is not the shell's (`working`, with the command's
   name) or is (`idle`): not its output, which typing and prompts produce too. The browser still cannot start commands over the
   WebSocket: a shell is started by the server, in a known project or home.
-- **Details** open beside the list they were opened from (a click in Plans or in the Needs
-  you / Your tasks column; ⏎ in a list is a click), close to the row, the list in sight: its
+- **Details** open beside the list they were opened from (a click in Plans; ⏎ in a list is a click), close to the row, the list in sight: its
   row marked on the edge that touches them, `j k` there show the next row's; wide (`f`),
   everything right of the list. From In flight, a key or the search (none known: where they
   are already) and with under 520px beside the list they slide in over In flight from the
