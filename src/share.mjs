@@ -3,6 +3,7 @@
 // order and is the shared plan's beginning; nothing in it is rewritten but the person on
 // events from before people were recorded (the sharer's). `human` stays `human`: it is the
 // writer's person. Others join it, choosing where it lives on their devpod.
+import { inviteTakenUp } from './invite.mjs';
 import { needTeam } from './team.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -150,7 +151,9 @@ export async function joinPlan({ planId, remoteCfg, dir = null }) {
     const me = currentPerson(root)?.email ?? null;
     const back = !!(me && loadPlan(root, planId).left?.[me]);
     if (back) transact(root, planId, resolveActor({ id: 'human', role: 'human' }), () => [{ type: 'plan.left', data: { person: me, back: true, message: `${me} joined again` } }]);
-    return { root, dir: folder, title, events: evs.length, back };
+    // invited (src/invite.mjs): taken up, so the others see it and it leaves your invites
+    const invited = me ? inviteTakenUp(root, planId, { email: me, actor: resolveActor({ id: 'human', role: 'human' }) }) : false;
+    return { root, dir: folder, title, events: evs.length, back, invited };
   } finally {
     close();
   }

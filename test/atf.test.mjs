@@ -4775,6 +4775,25 @@ test('Postgres: each devpod\'s sync process pushes writes at once and gets other
     B(['note', 'T1', '-m', 'from greg']);
     assert.ok(await until(() => log(rootA).some((e) => e.data?.message === 'from greg')), 'Lea sees Greg\'s note');
     assert.equal(log(rootA).at(-1).actor.person, 'greg@example.test', 'stamped by the database');
+    // an invite (src/invite.mjs): pushed with the rest, found on the server by the invited email
+    {
+      const { invite, invitesFor } = await import('../src/invite.mjs');
+      const { postgresOnce } = await import('../src/remotes/postgres.mjs');
+      const { resolveActor } = await import('../src/store.mjs');
+      invite(rootA, plan, { email: 'Mia@example.test', note: 'join us', actor: resolveActor({ id: 'human', role: 'human' }) });
+      const o = postgresOnce(remote('greg', `cat ${JSON.stringify(tokenFile)}`));
+      try {
+        let got = [];
+        for (const t0 = Date.now(); Date.now() - t0 < 15_000 && !got.length; await new Promise((r) => setTimeout(r, 200))) got = await invitesFor(o.remote, 'mia@example.test');
+        assert.deepEqual(got.map((x) => [x.plan, x.note, x.by]), [[plan, 'join us', 'lead@example.test']]);
+        assert.deepEqual(await invitesFor(o.remote, 'greg@example.test'), []);
+        // the people to invite (/api/people): atf_people, and whoever wrote, by email
+        const ppl = await o.remote.listPeople();
+        assert.deepEqual(ppl.filter((x) => ['lead@example.test', 'greg@example.test'].includes(x.email)).map((x) => [x.email, x.name]), [['greg@example.test', 'Greg'], ['lead@example.test', 'Lea']]);
+      } finally {
+        await o.close();
+      }
+    }
     // Greg's token changes; his connection drops: a new one with a new token
     pg.psql(`alter role greg password 'tok-2'; select pg_terminate_backend(pid) from pg_stat_activity where usename = 'greg';`);
     fs.writeFileSync(tokenFile, 'tok-2');
@@ -5685,6 +5704,62 @@ test('leaving a shared plan: what is yours settled first (given, redirected, or 
   a.run(['plan', 'new', 'Solo']);
   assert.match(a.runFail(['plan', 'leave']).error, /not shared: a plan of your own is closed, not left/);
   fs.rmSync(remoteDir, { recursive: true, force: true });
+});
+
+test('inviting someone to a shared plan: in its log, found by their email on the team\'s server, taken up by joining, withdrawn', async () => {
+  const a = sandbox(); // Lea (lead@example.test)
+  const b = sandbox(); // Greg
+  execFileSync('git', ['init', '-q'], { cwd: b.dir });
+  execFileSync('git', ['config', 'user.email', 'greg@example.test'], { cwd: b.dir });
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-remote-'));
+  const from = `dir:${remoteDir}`;
+  const rootA = path.join(a.dir, '.atf');
+  const plan = fs.readFileSync(path.join(rootA, 'current'), 'utf8').trim();
+  const human = { ATF_ACTOR: 'human', ATF_ROLE: '' };
+  const run = (x, args, env = human, cwd = x.dir) => {
+    try {
+      return JSON.parse(execFileSync('node', [ATF, ...args, '--json'], { cwd, env: { ...x.env, ...env }, stdio: 'pipe' }).toString());
+    } catch (e) {
+      return JSON.parse(e.stdout.toString() || '{}');
+    }
+  };
+  // a private plan: share it first
+  assert.match(run(a, ['plan', 'invite', 'greg@example.test']).error, /is not shared: share it first/);
+  a.run(['plan', 'share', '--to', from]);
+  assert.match(run(a, ['plan', 'invite', 'greg']).error, /an email address/);
+  assert.match(run(a, ['plan', 'invite', 'greg@example.test'], { ATF_ACTOR: 'lead', ATF_ROLE: 'coordinator' }).error, /your person's own decision/);
+  const inv = run(a, ['plan', 'invite', 'Greg@Example.test', '-m', 'the fee rules need you']);
+  assert.deepEqual([inv.ok, inv.email, inv.again], [true, 'greg@example.test', false]);
+  run(a, ['plan', 'invite', 'mia@example.test']);
+  a.run(['plan', 'sync']);
+  const listed = run(a, ['plan', 'invite']);
+  assert.deepEqual(listed.invites.map((x) => [x.email, x.note, !!x.joined]), [['greg@example.test', 'the fee rules need you', false], ['mia@example.test', null, false]]);
+  // Greg finds it on the server by his email, nothing of the plan on his devpod yet
+  const mine = run(b, ['invites', '--from', from]);
+  assert.deepEqual(mine.invites.map((x) => [x.plan, x.note]), [[plan, 'the fee rules need you']]);
+  // the people to invite, from the folder's logs: whoever wrote to a shared plan
+  const { dirRemote } = await import('../src/remotes/dir.mjs');
+  assert.ok(dirRemote({ path: remoteDir }).listPeople().some((x) => x.email === 'lead@example.test'));
+  assert.ok(mine.invites[0].title);
+  // joining takes it up: gone from his invites, Lea sees him joined
+  const greg = path.join(b.dir, 'work', 'fees');
+  const j = JSON.parse(execFileSync('node', [ATF, 'plan', 'join', plan, '--from', from, '--dir', greg, '--json'], { cwd: b.dir, env: b.env }).toString());
+  assert.equal(j.invited, true);
+  assert.deepEqual(run(b, ['invites', '--from', from]).invites, [], 'joined: here already');
+  execFileSync('node', [ATF, 'plan', 'sync'], { cwd: greg, env: { ...b.env, ...human } });
+  a.run(['plan', 'sync']);
+  const { loadPlan } = await import('../src/store.mjs');
+  assert.ok(loadPlan(rootA, plan).invites['greg@example.test'].joined, 'Lea sees Greg joined');
+  assert.match(run(a, ['plan', 'invite', 'greg@example.test']).error, /joined|on .* already/);
+  // withdrawn: gone from Mia's invites
+  const mia = sandbox();
+  execFileSync('git', ['init', '-q'], { cwd: mia.dir });
+  execFileSync('git', ['config', 'user.email', 'mia@example.test'], { cwd: mia.dir });
+  assert.equal(run(mia, ['invites', '--from', from]).invites.length, 1);
+  assert.equal(run(a, ['plan', 'invite', '--withdraw', 'mia@example.test']).withdrawn, true);
+  a.run(['plan', 'sync']);
+  assert.deepEqual(run(mia, ['invites', '--from', from]).invites, []);
+  assert.match(run(a, ['plan', 'invite', '--withdraw', 'mia@example.test']).error, /is not invited/);
 });
 
 test('putting a plan away: its task directories go, a shared plan\'s documents too; read-only meanwhile, its log kept to look at; continue syncs it; refused while something would be lost', async () => {

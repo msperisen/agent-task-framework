@@ -60,6 +60,31 @@ export function dirRemote({ path: base }) {
         })
         .sort((a, b) => String(b.at).localeCompare(String(a.at)));
     },
+    /** Everyone who wrote to a shared plan here, the latest name they gave: [{email, name}]. */
+    listPeople() {
+      if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
+      const m = new Map();
+      for (const p of fs.readdirSync(base)) {
+        if (p === 'blobs' || !fs.existsSync(file(p))) continue;
+        for (const ev of read(p)) {
+          const e = String(ev.actor?.person ?? '').toLowerCase();
+          if (e.includes('@')) m.set(e, { email: e, name: ev.actor?.name || m.get(e)?.name || null });
+        }
+      }
+      return [...m.values()].sort((a, b) => (a.name ?? a.email).localeCompare(b.name ?? b.email));
+    },
+    /** The plan.invited events to `email` (src/invite.mjs folds them): [{plan, title, ev}]. */
+    listInvites(email) {
+      if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);
+      const out = [];
+      for (const p of fs.readdirSync(base)) {
+        if (p === 'blobs' || !fs.existsSync(file(p))) continue;
+        const evs = read(p);
+        const title = evs[0]?.data?.title ?? p;
+        for (const ev of evs) if (ev.type === 'plan.invited' && String(ev.data?.email ?? '').toLowerCase() === email) out.push({ plan: p, title, ev });
+      }
+      return out;
+    },
     /** Content by its sha256 (documents, recorded files). */
     putBlob(sha, buf) {
       if (!fs.existsSync(base)) throw new Error(`remote not reachable: ${base}`);

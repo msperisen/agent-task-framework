@@ -79,6 +79,7 @@ import { startSync, syncRunning } from '../src/syncd.mjs';
 import { findClone, makeWorkspace, remadeText, remakeTaskDirs, repoInfo, repositoriesOf, taskRepositories, workspaceDir, workspaceOf, workspacesOf } from '../src/workspace.mjs';
 import { addPlanRepo, takeInFoundQuietly } from '../src/planrepos.mjs';
 import { leavePlan, leaveReport } from '../src/leave.mjs';
+import { invite, invitesFor, openInvites, withdrawInvite } from '../src/invite.mjs';
 import { foundRepos, handOver, handOverReport, isRepoLink, linkRepo, ownClones, reposDir, sizeOf, updateReading } from '../src/repos.mjs';
 import { leftOnDisk, planDisk, processCwds, removeTaskDir, sharedDisk } from '../src/disk.mjs';
 import { awayOf, awayPlans, continuePlan, isAway, putAway, putAwayReport } from '../src/away.mjs';
@@ -94,7 +95,7 @@ import { humanAction, SHARED_NO_PAUSE } from '../src/actions.mjs';
  * syncing, conflicts, holders, team tasks), worded for one person, as before.
  */
 function soloHelp(text) {
-  const TEAM = [/^  atf plan (share|join|sync|leave)\b/, /^  atf sync\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
+  const TEAM = [/^  atf plan (share|join|sync|leave|invite)\b/, /^  atf (sync|invites)\b/, /^  atf team\b/, /^  atf conflict\b/, /^  atf plan docs --share-anyway/, /^ {18}\[--(team|for PERSON)\]/, /^  atf (give|take)\b/, /^  --allow-secret\b/];
   const out = [];
   let skipping = false;
   for (const line of text.split('\n')) {
@@ -179,6 +180,12 @@ Setup / plans
   atf plan join <id> [--dir <folder>] [--from postgres|dir:<path>]
                                         take part in a shared plan: where it lives here is
                                         yours (default: a new project in your projects folder)
+  atf plan invite [<email> [-m "…"] | --withdraw <email>]
+                                        ask someone to join this shared plan (by their email;
+                                        nothing is sent: their atf-web and atf invites show
+                                        it); without an email: who is invited, who joined
+  atf invites [--from postgres|dir:<path>]
+                                        the shared plans you are invited to, not joined yet
   atf plan sync                         a shared plan, now: push what is pending, fetch what is
                                         new (the sync process does it all along)
   atf sync                              the sync process in the foreground (atf-web and
@@ -1696,6 +1703,31 @@ const commands = {
         ].join('\n'),
       );
     }
+    if (sub === 'invite') {
+      // someone asked to join this shared plan (src/invite.mjs): their atf-web shows it
+      const { root, planId, actor } = ctx();
+      const st = loadPlan(root, planId);
+      const email = FLAGS.withdraw ?? pos[0];
+      if (!email || email === true) {
+        const all = Object.entries(st.invites ?? {}).map(([e, x]) => ({ email: e, ...x }));
+        return out(
+          { plan: planId, invites: all },
+          all.map((x) => `${x.email}  ${x.joined ? green(`joined ${ago(x.joined)}`) : yellow('not joined yet')}  ${dim(`invited ${ago(x.ts)}${x.by ? ` by ${x.by}` : ''}${x.note ? ` · ${x.note}` : ''}`)}`).join('\n') || dim(`nobody invited to ${planId} (atf plan invite <email>)`),
+        );
+      }
+      if (actor.role !== 'human' && actor.id !== HUMAN) die('inviting someone is your person\'s own decision: they invite (atf plan invite in their shell, or atf-web: Invite…)');
+      const me = currentPerson(root)?.email ?? null;
+      try {
+        if (FLAGS.withdraw) {
+          const r = withdrawInvite(root, planId, { email, actor });
+          return out({ ok: true, ...r }, `the invite of ${r.email} to ${planId} is withdrawn`);
+        }
+        const r = invite(root, planId, { email, note: FLAGS.message ?? null, actor, me });
+        return out({ ok: true, ...r, open: openInvites(loadPlan(root, planId)).length }, `${r.email} ${r.again ? 'invited again' : 'invited'} to ${bold(st.title)} (${planId}): their atf-web shows it (Needs you, Join a shared plan), as does atf invites; nothing is sent, tell them\n${dim('the sync process pushes it to the team\'s server')}`);
+      } catch (e) {
+        die(e.message);
+      }
+    }
     if (sub === 'leave') {
       // leave a shared plan (src/leave.mjs): what is yours settled first (each task given, each
       // question redirected: atf give, atf question for; --to-nobody: the rest to nobody),
@@ -2935,6 +2967,28 @@ const commands = {
     );
   },
 
+  async invites() {
+    // the shared plans you are invited to (src/invite.mjs), on the team's server, not joined yet
+    const me = currentPerson(process.cwd())?.email ?? null;
+    if (!me) die('ATF does not know who you are: set git user.email, or [person] in your ATF config');
+    const cfg = await remoteFromArg(FLAGS.from).catch((e) => die(e.message));
+    let list;
+    const { remote, close } = await openRemote(cfg).catch((e) => die(e.message));
+    try {
+      list = await invitesFor(remote, me);
+    } catch (e) {
+      die(e.message);
+    } finally {
+      await close();
+    }
+    // here already (joined, its taking up not pushed yet): not asked again
+    const here = new Set(knownRoots().flatMap((r) => listPlanIds(r)));
+    list = list.filter((x) => !here.has(x.plan));
+    return out(
+      { ok: true, email: me, invites: list },
+      list.map((x) => `${bold(x.title)} ${dim(`(${x.plan})`)}  ${x.by ? `${x.by} invited you` : 'invited'} ${dim(ago(x.at))}${x.note ? `\n  ${x.note}` : ''}\n  ${dim(`atf plan join ${x.plan}`)}`).join('\n') || dim(`no invites for ${me}`),
+    );
+  },
   plans() {
     // Active plans in this project, or across all known projects (--all).
     const roots = scopeRoots();
