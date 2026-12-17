@@ -20,7 +20,7 @@ export function createWorkspaces(ctx) {
   const shownFns = new Map(); // name -> [fn] ('shown': switched to it)
   const showers = new Map(); // name -> fn(id): workspaces with "terminals": true (an export showTerminal)
   const searchers = []; // [{name, title, fn(query) -> items}]: workspaces with "search": true
-  const openers = []; // [{name, title, kind, fn(...)}]: workspaces with "opens": ["file"] (an export openFile)
+  const openers = []; // [{name, title, kind, fn(...)}]: workspaces with "opens": ["file"] (an export openFile), ["folder"] (openFolder), ["plan"] (openPlan)
 
   async function load() {
     // again (Settings › Workspaces): what was switched off goes, its search too
@@ -53,9 +53,9 @@ export function createWorkspaces(ctx) {
         const mod = await import(w.client);
         if (w.search && typeof mod.search === 'function') searchers.push({ name: w.name, title: w.title, fn: (q) => mod.search(ctx.api(w.name), q) });
         if (w.terminals && typeof mod.showTerminal === 'function') showers.set(w.name, (id) => mod.showTerminal(ctx.api(w.name), id));
-        if (w.opens?.includes('folder') && typeof mod.openFolder === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'folder', fn: (root, dir) => mod.openFolder(ctx.api(w.name), root, dir) });
         if (w.opens?.includes('plan') && typeof mod.openPlan === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'plan', fn: (key, opts) => mod.openPlan(ctx.api(w.name), key, opts) });
         if (w.opens?.includes('file') && typeof mod.openFile === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'file', fn: (root, path, opts) => mod.openFile(ctx.api(w.name), root, path, opts) });
+        if (w.opens?.includes('folder') && typeof mod.openFolder === 'function') openers.push({ name: w.name, title: w.title, icon: w.icon, kind: 'folder', fn: (root, dir, opts) => mod.openFolder(ctx.api(w.name), root, dir, opts) });
       } catch (e) {
         toast(`workspace ${w.name}: its search did not load (${e.message})`, true);
       }

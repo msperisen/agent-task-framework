@@ -2863,8 +2863,8 @@ const commands = {
       ...(k.errors.length ? ['', red('plugins that failed to load:'), ...k.errors.map((e) => `  ${e.file}: ${e.error}`)] : []),
       '',
       dim(`plugins: $ATF_LIVE_PLUGINS, ~/.config/atf/live/*.mjs  ·  trying one: atf live-try <kind|file.mjs> <output>`),
-      dim(`writing one (a guide for agents too): ${path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'docs', 'live-plugins.md')}`),
-      dim(`examples: ${path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'examples', 'live-plugins')}`),
+      dim(`writing one (a guide for agents too): ${path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'live-plugins.md')}`),
+      dim(`examples: ${path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'examples', 'live-plugins')}`),
     ].join('\n'));
   },
 

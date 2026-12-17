@@ -38,6 +38,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
 import { answerColors } from './termcolors.mjs';
 
 /**
@@ -59,7 +60,7 @@ export function socketPath() {
  * daemon keeps the one it started with; atf-web replaces a daemon whose code differs.
  */
 export function codeSig() {
-  const src = path.dirname(new URL(import.meta.url).pathname);
+  const src = path.dirname(fileURLToPath(import.meta.url));
   const h = crypto.createHash('sha1').update(src);
   for (const d of [src, path.join(src, 'remotes')])
     for (const f of (fs.existsSync(d) ? fs.readdirSync(d) : []).sort()) {
@@ -361,7 +362,7 @@ export function serve(file = socketPath()) {
   return server;
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(new URL(import.meta.url).pathname)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   process.on('SIGHUP', () => {}); // survive the terminal that started us
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0)); // the lock goes with it
   if (!serve()) process.exit(0);

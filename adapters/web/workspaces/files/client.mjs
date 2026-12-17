@@ -133,13 +133,13 @@ function fileHit(file, project, run) {
  * opts.diff {key, task}: with that task's diff of it shown (task null: the plan's).
  */
 export const openFile = (atf, root, file, opts) => openIn(atf, root, file, opts);
+/** A folder of a project (a task directory, a repository; "opens": ["folder"]): shown open and selected in the tree. */
+export const openFolder = (atf, root, dir, opts) => openIn(atf, root, dir, { ...opts, folder: true });
 async function openIn(atf, root, file, opts = null) {
   pending = { root, file, opts };
   await atf.switchTo('files');
   if (instance && pending) instance.openAt(root, file, opts), (pending = null);
 }
-/** A folder of a project shown in the tree, unfolded and selected ("opens": ["folder"]: a task's directory). */
-export const openFolder = (atf, root, dir) => openIn(atf, root, dir, { folder: true });
 
 // the layout (the explorer's width, shown or hidden): atf.layout.files.*, what "Reset the
 // layout" resets (the keys before it: atf.files.width / .side, taken over once)
@@ -270,7 +270,7 @@ export default function mount(host, atf) {
     if (root !== S.root) setRoot(root, true);
     if (opts?.folder) {
       // a folder: it and the ones above it unfolded, it selected and in view
-      const parts = path.split('/');
+      const parts = path ? path.split('/') : []; // '': the project folder itself
       for (let i = 1; i <= parts.length; i++) {
         const d = parts.slice(0, i).join('/');
         if (!S.open.has(d)) (S.open.add(d), S.dirs.has(d) || loadDir(d));

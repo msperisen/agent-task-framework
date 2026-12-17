@@ -23,14 +23,15 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
+  --top-h: 38px;
   /* the terminal never leaves the panels above less than 120px (a size saved in a taller window too) */
-  display: grid; grid-template-rows: 38px minmax(0, 1fr) 5px min(var(--h-terms), calc(100vh - 163px));
+  display: grid; grid-template-rows: var(--top-h) minmax(0, 1fr) 5px min(var(--h-terms), calc(100vh - 163px));
   background: var(--crust); color: var(--fg); font: 13px/1.45 var(--ui); overflow: hidden;
 }
 /* hidden: the terminal's rows shrink to nothing (the rail brings it back) */
-body.terms-hidden { grid-template-rows: 38px minmax(0, 1fr) 0 0; }
+body.terms-hidden { grid-template-rows: var(--top-h) minmax(0, 1fr) 0 0; }
 body.terms-hidden #terminals, body.terms-hidden #term-gutter { visibility: hidden; }
-body.terms-max { grid-template-rows: 38px minmax(0, 22%) 5px minmax(0, 1fr); }
+body.terms-max { grid-template-rows: var(--top-h) minmax(0, 22%) 5px minmax(0, 1fr); }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--blue); cursor: pointer; text-decoration: none; }
@@ -979,7 +980,7 @@ body.ws-other:not(.needs-slide) #lens { display: none; }
 .term-elsewhere { position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; text-align: center; color: var(--fg-dim); }
 /* ---------- a workspace in a window of its own (?window=<name>, docs/shells-design.md §6):
    the top bar stays (search, Needs you, focus, settings); no rail, workspace tabs or panel ---------- */
-body.solo { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: 38px minmax(0, 1fr) 0 0; }
+body.solo { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: var(--top-h) minmax(0, 1fr) 0 0; }
 body.solo #rail, body.solo #ws-tabs, body.solo #terminals, body.solo #term-gutter { display: none; }
 body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-dim); font-weight: 400; }
 .newplan .np-facts .s-done { color: var(--ok); }
@@ -1015,3 +1016,16 @@ body.solo #top .brand::after { content: ' · ' attr(data-solo); color: var(--fg-
 /* a search's hit in a file (the Plans workspace's search): its words marked, the place flashed */
 mark.find { background: color-mix(in srgb, var(--yellow, #eed49f) 35%, transparent); color: inherit; border-radius: 2px; }
 .vbody .found { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; transition: outline-color 0.6s; }
+
+/* ---------- installed as an app, its title bar given to the page (window controls overlay):
+   the top bar sits in it, beside the window's own buttons, and moves the window ---------- */
+@media (display-mode: window-controls-overlay) {
+  body { --top-h: max(38px, env(titlebar-area-height, 38px)); }
+  body > #top {
+    padding-left: calc(env(titlebar-area-x, 0px) + 10px);
+    padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 10px);
+    -webkit-app-region: drag; app-region: drag;
+  }
+  #top button, #top a, #top input, #top nav, #top .lens, #top .me, #top .summary, #top .conn { -webkit-app-region: no-drag; app-region: no-drag; }
+}
+#fullscreen svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
