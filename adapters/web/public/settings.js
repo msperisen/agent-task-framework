@@ -135,7 +135,11 @@ function windowSection() {
   const standalone = matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches;
   const target = `"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --app=${url}`;
   const rows = [];
-  if (standalone) return section('A window of its own', [row('Now', h('span', {}, 'atf runs in a window of its own.'), '', '')]);
+  const overlay = matchMedia('(display-mode: window-controls-overlay)').matches;
+  if (standalone)
+    return section('A window of its own', [
+      row('Now', h('span', {}, overlay ? 'atf runs in a window of its own, its top bar in the title bar.' : 'atf runs in a window of its own.'), '', 'Chrome’s ⌄ (or ⌃) in the title bar switches between atf’s top bar in the title bar and a title bar of its own. ⛶ in the top bar: the whole screen.'),
+    ]);
   if (ctx.installPrompt?.()) rows.push(row('Install', h('button', { class: 'btn', onclick: () => ctx.install() }, 'Install atf as an app'), '', 'A window of its own, its own icon; the title bar in the theme’s colour.'));
   else
     rows.push(
