@@ -3950,26 +3950,48 @@ initPages({
 setInterval(() => S.ov && !pressing() && (renderNeeds(), renderFlight()), 15_000); // relative times
 /**
  * The top bar fits the window: when it does not, it gives way step by step (the classes c1…c7,
- * app.css: the mark without the name, the summary's numbers alone, the tabs as icons, …), and
- * takes them back when there is room again. Again when the window or what the bar shows changes.
+ * app.css: the mark without the name, the summary's numbers alone, the tabs as icons, …).
+ * Nothing moves on its own: when what the bar shows changes (a count, a tab), it only gives way
+ * further if it must and never takes a step back; the steps come back only when the window gets
+ * wider (`fromScratch`: fit again from no step at all). After counts shrink a lot it may stay
+ * more compact than needed until then, or a reload.
  */
-function fitTop() {
+function fitTop(fromScratch = false) {
   const top = $('#top');
   const steps = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7'];
-  top.classList.remove(...steps);
+  if (fromScratch) top.classList.remove(...steps);
   for (const c of steps) {
     if (top.scrollWidth <= top.clientWidth) break;
-    top.classList.add(c);
+    top.classList.add(c); // a step already there stays
   }
   // the tabs scroll: the one shown stays in view
   if (top.classList.contains('c7')) $('#ws-tabs [aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 {
   let queued = false;
-  const later = () => queued || ((queued = true), requestAnimationFrame(() => ((queued = false), fitTop())));
-  new ResizeObserver(later).observe($('#top'));
-  new MutationObserver(later).observe($('#top'), { childList: true, subtree: true, characterData: true });
-  document.fonts.ready.then(later);
+  let scratch = true; // the first fit starts from nothing
+  let lastWidth = 0;
+  const later = (fromScratch = false) => {
+    scratch ||= fromScratch;
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      const s = scratch;
+      scratch = false;
+      fitTop(s);
+    });
+  };
+  // the window: wider → fit again from the start; narrower → only further steps
+  new ResizeObserver(() => {
+    const w = $('#top').clientWidth;
+    const wider = w > lastWidth;
+    lastWidth = w;
+    later(wider);
+  }).observe($('#top'));
+  // what the bar shows: only further steps
+  new MutationObserver(() => later()).observe($('#top'), { childList: true, subtree: true, characterData: true });
+  document.fonts.ready.then(() => later());
 }
 // xterm measures the cell size when a terminal opens: load the font first
 Promise.all([document.fonts.load("13px 'JetBrains Mono'"), document.fonts.load("bold 13px 'JetBrains Mono'")])
