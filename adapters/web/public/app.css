@@ -63,7 +63,7 @@ kbd { font: 11px var(--mono); color: var(--subtext0); background: var(--surface0
 #top.c3 .summary .focus b { max-width: 22vw; overflow: hidden; text-overflow: ellipsis; }
 #top.c4 #ws-tabs button .t { display: none; }
 #top.c4 #ws-tabs button { padding: 3px 7px; }
-#top.c5 .search kbd, #top.c5 .me .nm { display: none; }
+#top.c5 .search kbd { display: none; }
 #top.c5 .me { margin: 0 2px; }
 #top.c6 { gap: 5px; padding: 0 6px; }
 #top.c6 #ws-tabs, #top.c6 .search, #top.c6 .lens.top { margin-left: 2px; }
@@ -1004,9 +1004,19 @@ input.vi-room { padding-right: calc(var(--vi-pr, 0px) + var(--vi-w, 0px) + 8px);
 /* the lens is the cockpit's; over another workspace only with Needs you open */
 body.ws-other:not(.needs-slide) #lens { display: none; }
 #needs-nobody, #todos-nobody { margin-right: 6px; }
-/* who you are, in the top bar */
-.me { display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 0 10px; font-size: 12px; color: var(--subtext0); white-space: nowrap; }
-.me .av { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--surface1); color: var(--text); font-size: 11px; font-weight: 650; }
+/* who you are, in the top bar: the initial; hovered, it opens to the left, over the bar */
+.me { display: inline-flex; align-items: center; margin: 0 4px 0 10px; font-size: 12px; color: var(--subtext0); white-space: nowrap; }
+.me:empty { display: none; }
+.me:has(.me-b) { position: relative; width: 22px; height: 22px; }
+.me-b { position: absolute; right: -1px; top: -1px; z-index: 5; display: flex; align-items: center; height: 24px; padding: 1px; border: 1px solid transparent; border-radius: 12px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.me-b .av { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--surface1); color: var(--text); font-size: 11px; font-weight: 650; }
+.me-b .who { display: flex; gap: 8px; max-width: 0; overflow: hidden; opacity: 0; transition: max-width .18s ease, opacity .12s; }
+.me-b .who b { color: var(--text); padding-left: 10px; }
+.me-b .who .mail { color: var(--fg-dim); padding-right: 8px; }
+.me-b:hover, .me-b:focus-visible { background: var(--surface0); border-color: var(--line); }
+.me-b:hover .who, .me-b:focus-visible .who { max-width: min(480px, 60vw); opacity: 1; }
+.me-b:hover .who { transition-delay: .12s; } /* not when the mouse only passes */
+@media (prefers-reduced-motion: reduce) { .me-b .who { transition: none; } }
 /* In flight, the whole plan of a shared plan: yours, then others' (smaller, no live view) */
 .flight-part { display: flex; align-items: baseline; gap: 8px; margin: 10px 10px 0; padding-bottom: 3px; border-bottom: 1px solid var(--surface0); font-size: 12px; }
 .flight-part .lbl { font-weight: 700; color: var(--subtext1); text-transform: uppercase; letter-spacing: .04em; font-size: 11px; }
