@@ -3987,7 +3987,7 @@ initPages({
 });
 setInterval(() => S.ov && !pressing() && (renderNeeds(), renderFlight()), 15_000); // relative times
 /**
- * Who you are, in the top bar: your initial; the mouse on it (or the keyboard's focus) opens
+ * Who you are, in the top bar: a person and your initial; the mouse on it (or the keyboard's focus) opens
  * your name and email over the bar, nothing beside it moves. A click: Settings › You, where the
  * name is chosen. Drawn again only when it changed: it stays open while the bar is redrawn.
  */
@@ -3999,11 +3999,14 @@ function renderMe(on, you) {
   if (!on) return box.replaceChildren();
   if (!you) return box.replaceChildren(h('span', { class: 'c-red', title: 'ATF does not know who you are: set git user.email (and user.name), or [person] in ~/.config/atf/config.toml' }, 'who are you?'));
   const name = you.shown ?? you.email.split('@')[0]; // as others see it: the one you chose, else git's first word
+  const first = [...name][0];
   const full = you.name && you.name.toLowerCase() !== name.toLowerCase() ? you.name : null;
   box.replaceChildren(
     h('button', { class: 'me-b', 'aria-label': `you: ${[name, full, you.email].filter(Boolean).join(', ')}`, title: `what ATF records your work as (${you.source === 'git' ? 'git’s user.email' : '[person] in your ATF config'}); click: your settings, with the name others see`, onclick: () => openSettings('user') },
-      h('span', { class: 'who' }, h('b', {}, name), full ? h('span', {}, full) : '', h('span', { class: 'mail' }, you.email)),
-      h('span', { class: 'av' }, [...name][0].toUpperCase())));
+      // a person, and the name's first letter: the rest of it follows when open
+      h('span', { class: 'person', 'aria-hidden': 'true' }),
+      h('b', { class: 'first' }, first),
+      h('span', { class: 'who' }, h('b', {}, name.slice(first.length)), full ? h('span', {}, full) : '', h('span', { class: 'mail' }, you.email))));
 }
 /**
  * The top bar fits the window: when it does not, it gives way step by step (the classes c1…c7,

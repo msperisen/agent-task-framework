@@ -347,7 +347,8 @@ the user allows it once) and a count in the tab title, for what appears under NE
 and YOUR TASKS (the same rules as `notify.mjs`, whose descriptions move to `src/`). The
 `[notify] command` keeps working, run by the supervisor.
 
-**Who you are**, in the top bar (team mode): only your initial, since it is always you. The
+**Who you are**, in the top bar (team mode): a small person and your
+initial, since it is always you. The
 mouse on it opens your name as others see it (Settings › You › Your name), git's full name and
 your email, over the bar, so nothing in it moves; a click opens the settings. When ATF does not
 know you, it says so in words.
