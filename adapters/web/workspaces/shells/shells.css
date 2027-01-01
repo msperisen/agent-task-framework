@@ -58,6 +58,7 @@
 .sh-ph .grow { flex: 1; }
 .sh-ph .tools { display: flex; visibility: hidden; }
 .sh-pane:hover .sh-ph .tools, .sh-pane.focus .sh-ph .tools { visibility: visible; }
+.sh-ph .tools:has(.sp-mic.on, .sp-mic.loading) { visibility: visible; } /* who listens is always seen */
 .sh-ph .tools .icon { padding: 0 5px; font-size: 12px; }
 .sh-pb { position: relative; flex: 1; min-height: 0; }
 .sh-pb > .term { inset: 3px 2px 0 6px; }

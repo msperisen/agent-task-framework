@@ -319,6 +319,33 @@ leave it in each.
   show in the same dialog, in a group of their own (Settings › Project for what differs per
   project).
 
+## Voice input
+
+Off until turned on: Settings › Yours › **Voice input**, then *Download* for the language you
+speak (German or English, about 37 MB each). The terminals' headers, here and in Shells, then
+have the language (click: another one) and a microphone.
+
+- **What you say goes into a draft** under the terminal, which you can correct while you
+  speak. It is not typed into the program as it comes: the recognizer changes its last words
+  until a sentence ends, and what a program has read cannot be taken back.
+- **`⏎`** hands the draft over, as a paste. To a coordinator or an agent it is sent, and it
+  goes on listening for the next message (`⇧⏎`: only inserted). In a shell it is only
+  inserted, at the prompt: a misheard command does not run by itself.
+- **`esc`** stops listening, then discards the draft. A draft stays with its terminal; when
+  that goes off screen, or after a minute without words, the microphone goes off.
+- **Words to expect** (Settings): a few names and terms you use. English terms in a German
+  sentence are often misheard without them; with many, wrong ones turn up.
+- **Privacy:** it is recognized in the browser; no sound leaves it, and none is kept.
+- **Memory:** about 100 MB in the browser while it is used (150 for a moment as it loads),
+  given back two minutes after. Nothing on the server but the files.
+- Browsers allow a microphone only on `https` or `localhost` (a forwarded port is fine).
+
+The recognizer is [tinyasr](https://github.com/dkaraush/tinyasr), Apache License 2.0, its
+models too (trained mostly on YODAS, CC BY 3.0); its voice detection is Silero VAD (MIT).
+Neither is part of ATF: atf-web downloads them from tinyasr's repository when you ask for a
+language, at one fixed commit and checked against its hashes, into `~/.cache/tinyasr/<commit>`
+(under `$XDG_CACHE_HOME`, if set), where other programs can use them, too.
+
 ## Keys
 
 | key | |

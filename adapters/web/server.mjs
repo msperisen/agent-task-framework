@@ -78,6 +78,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { quotaSource } from './quota.mjs';
+import { Speech } from './speech.mjs';
 import { refreshPrices } from '../../src/copilot-prices.mjs';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -1250,6 +1251,8 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
 
   // the top bar's meters ([web] quota: on unless false; quota_view: bar or pie)
   const quota = quotaSource({ enabled: () => readScope('user').data?.web?.quota !== false, view: () => readScope('user').data?.web?.quota_view });
+  // voice input: its models, downloaded when asked (speech.mjs)
+  const speech = new Speech();
   // GitHub's list prices, for the credits Copilot did not count (src/copilot-prices.mjs): read
   // again once a day; looked at every hour, so a read that failed is tried again
   refreshPrices().catch(() => {});
@@ -1464,6 +1467,21 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
         const r = await newPlan(b);
         poll().catch(() => {});
         return json(res, r.ok ? 200 : 400, r);
+      }
+      case 'GET /api/speech': {
+        const w = readScope('user').data?.web ?? {};
+        return json(res, 200, { on: w.speech === true, lang: w.speech_language ?? null, words: w.speech_words ?? '', ...speech.list() });
+      }
+      case 'POST /api/speech-download':
+        return json(res, 200, speech.download((await readBody(req)).language));
+      case 'POST /api/speech-remove':
+        return json(res, 200, await speech.remove((await readBody(req)).language));
+      case 'GET /api/speech-file': {
+        // the recognizer and the models: of one commit, so a browser may keep them
+        const f = speech.file(q.name);
+        if (!f) return json(res, 404, { error: 'not downloaded' });
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': fs.statSync(f).size, 'Cache-Control': 'private, max-age=2592000, immutable' });
+        return fs.createReadStream(f).on('error', () => res.destroy()).pipe(res);
       }
       case 'GET /api/ws-settings': {
         // a workspace's settings for its page: secrets only as set / not set

@@ -10,6 +10,7 @@
 // /api/action as the human, /api/coordinator.
 import { $, h, ago, first, mdPlain, store, toast, api, q, menu, closeMenu, pressing, afterPress, docName } from './util.js';
 import { createTerms } from './terms.js';
+import { createSpeech } from './speech/index.js';
 import { createDrawer } from './drawer.js';
 import { initPages, renderTab, compose, STATUS_ICON, runGlyph, runClass } from './pages.js';
 import { initSettings, settingsPage, SCOPE_TABS } from './settings.js';
@@ -1082,6 +1083,8 @@ const ws = createWorkspaces({
     // whether terminal `id` is on screen somewhere else than `el` (the panel, another pane)
     terminalElsewhere: (id, el) => terms.elsewhere(id, el),
     focusTerminal: (id) => terms.focus(id),
+    // voice input's buttons for a terminal's header (they hide and update themselves)
+    speechButtons: (id) => speech.buttons(id),
     // end a shell: asked first while a command runs in it (ask: false, never). true if ended
     // (quiet: no message when it is gone already, e.g. another window removed it)
     closeShell: async (id, { ask = true, quiet = false } = {}) => {
@@ -1357,10 +1360,12 @@ const dedupe = (list) => {
 };
 
 // ---------------------------------------------------------------- terminals
+let speech = null; // voice input for the terminals (speech/)
 const terms = createTerms({
   gpu: () => look().gpu !== false,
   pointerX: () => Number(look().pointerX) || 0,
   onLeave: () => document.activeElement?.blur(),
+  onPlace: () => speech?.sync(),
   // a key in a terminal of a workspace that took the keys (atf.onKey: Shells' prefix)
   onKey: (e, id) => {
     const w = terms.hostOf(id)?.closest?.('#ws-host > .ws')?.dataset.ws;
@@ -1386,6 +1391,16 @@ const sessionExists = (handle) => allAgents().some((a) => a.handle === handle &&
  * agent-like part the panel draws (name, status), `sh` the shell.
  */
 const shells = () => S.ov?.shells ?? [];
+speech = createSpeech({
+  terms,
+  // coordinators and agents get a message, a shell a command line; null: it has ended
+  kind: (id) => {
+    const sh = shells().find((x) => x.id === id);
+    const a = sh ?? [...allAgents(), ...(S.ov?.drafts ?? [])].find((x) => x.handle === id);
+    return !a || a.exited ? null : sh ? 'shell' : 'agent';
+  },
+  openSettings: () => openSettings('user'),
+});
 const shellItem = (sh) => ({ id: sh.id, sh, a: { name: sh.name, handle: sh.id, status: sh.status, since: sh.since, exited: sh.exited, kind: 'shell' } });
 /** A shell's state in words: the command running in it, or at its prompt. */
 const shellState = (sh) => (sh.exited ? `exited${sh.code != null ? ` (${sh.code})` : ''}` : sh.fg ? `running ${sh.fg} · ${ago(sh.since)}` : `at its prompt · ${ago(sh.since)}`);
@@ -1512,6 +1527,7 @@ function renderTerminals() {
   const unitCrumb = (y) => (y?.unit && y.p ? [h('span', { class: 'click', title: 'open the task', onclick: () => openTask(y.p, y.unit) }, `${y.unit} ${y.p.st.tasks[y.unit]?.title ?? ''}`), sep()] : []);
   if (x && !x.a && x.unit) {
     terms.clear(body);
+    setTermSpeech(null);
     setTermPlan(x.p);
     head.replaceChildren(h('span', { class: 'pchip click', title: `the plan ${planTitle(x.p)} · open it`, onclick: () => openPlan(x.p) }, planTitle(x.p)), sharedChip(x.p), sep(), ...unitCrumb(x), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running'));
     if (!ph) body.append((ph = h('div', { class: 'placeholder' })));
@@ -1521,6 +1537,7 @@ function renderTerminals() {
   }
   if (!x || !x.a) {
     terms.clear(body);
+    setTermSpeech(null);
     const p = x?.p;
     setTermPlan(p);
     head.replaceChildren(...(p ? [h('span', { class: 'pchip click', title: `the plan ${planTitle(p)} · ${p.project?.name ?? ''} · open it`, onclick: () => openPlan(p) }, planTitle(p)), sharedChip(p), sep(), h('b', {}, 'Coordinator'), h('span', { class: 'dim' }, '  not running')] : ['No terminal']));
@@ -1569,12 +1586,20 @@ function renderTerminals() {
  */
 function placeInPanel(id, body) {
   const steal = S.steal === id;
+  setTermSpeech(id);
   S.steal = null;
   let ph = body.querySelector(':scope > .term-elsewhere');
   if (terms.place(id, body, { soft: !steal })) return ph?.remove();
   terms.clear(body);
   if (!ph) body.append((ph = h('div', { class: 'term-elsewhere' })));
   ph.replaceChildren(h('div', {}, 'This terminal shows in a workspace now.'), h('div', {}, h('button', { class: 'btn', onclick: () => showTerminal(id, true, { here: true }) }, 'Show it here')));
+}
+/** Voice input's buttons in the panel's header, for the terminal shown (null: none). */
+function setTermSpeech(id) {
+  const el = $('#term-speech');
+  if (el.dataset.id === (id ?? '')) return;
+  el.dataset.id = id ?? '';
+  el.replaceChildren(...(id ? [speech.buttons(id)] : []));
 }
 /** The plan of the terminal shown: its colour on the terminal's left edge (as on its boxes and the details). */
 function setTermPlan(p) {
@@ -1785,6 +1810,7 @@ async function loadQuota(force = false) {
   }
   if (S.ov) renderSummary();
 }
+setTimeout(() => speech.load(), 800);
 setTimeout(() => loadQuota(), 1500);
 setInterval(() => loadQuota(), 5 * 60e3);
 function quotaMeters() {
@@ -3215,6 +3241,7 @@ function paletteItems(wide = false) {
   if (v) cmd(document.body.classList.contains('dwide') ? 'Details back to their width' : 'Details over all the panels', 'more room to read', () => drawer.toggleWide(), 'f', 1);
   PANELS.forEach((x, i) => cmd(`Show / hide ${x.label}`, 'panel', () => togglePanel(x.id), x.id === 'terms' ? 'ctrl+`' : `alt+shift+${i + 1}`));
   if (!ws.solo() && !ownTerminals()) cmd(document.body.classList.contains('terms-max') ? 'Terminal back to its height' : 'Terminal taller', 'over the panels above it', toggleTermsMax, `${prefix.text} z`, 2, '⤢', 'expand maximize enlarge bigger taller full zoom terminal panel console more room');
+  if (speech.on() && !ownTerminals() && !ws.solo() && S.pane && !S.pane.startsWith('ph#')) cmd('Voice input: speak to the terminal', 'start or stop listening, in the terminal shown', () => (showTerminal(S.pane), speech.toggle(S.pane)), null, 2, '🎤', 'speech microphone dictate talk voice');
   cmd('New shell', 'in your home folder', () => newShell(), 'ctrl+shift+`');
   const dirs = new Set(); // one per project (its plans share its folder)
   for (const p of openPlans().filter(inFocus)) if (!dirs.has(p.project.dir)) dirs.add(p.project.dir), cmd(`New shell in ${p.project.name}`, shortPath(p.project.dir), () => newShell(p));
@@ -3904,6 +3931,7 @@ initSettings({
   projects: () => projects().map((pr) => ({ root: pr.root, name: pr.name, dir: shortPath(pr.dir) })),
   themes: THEMES,
   applyTheme,
+  speechChanged: () => speech.load(), // voice input: on, its language, words, models
   quotaChanged: () => loadQuota(), // the allowance on or off, a bar or a pie
   look,
   setLook,

@@ -232,6 +232,7 @@ the panel (or another element), and back.
 | `atf.terminal(id, el, {focus, soft})` | shows terminal `id` in element `el` (give it `position: relative`); `soft`: not taken from where it is on screen now (then `false`): use it when you redraw, not when the user asked. `atf.terminal(null, el)` empties `el` |
 | `atf.terminalElsewhere(id, el)` | whether terminal `id` is on screen somewhere else in this page |
 | `atf.focusTerminal(id)` | the keyboard to it |
+| `atf.speechButtons(id)` | voice input's buttons (the language, the microphone) for terminal `id`, an element for the header you draw over it. They hide while voice input is off and update themselves; the draft shows under the terminal, in your element |
 | `atf.closeShell(id, {ask})` | ends a shell, asking first while a command runs in it (`ask: false`: never); `true` if it ended |
 | `atf.onKey(fn)` | `fn(e, id)` for every key while your workspace is shown: pressed in one of your terminals (`id`) or on the page outside fields (`id` null), before anything else. Return `true` to take it: the terminal does not get it, nor the frame (a prefix key, as Shells' `ctrl+b`) |
 | `atf.window()` | the workspace this page shows alone (in a window of its own), or null |

@@ -647,6 +647,7 @@ export default async function mount(host, atf) {
         { class: 'tools' },
         w.agents ? '' : btn('◫', 'split: a new pane right (prefix v)', () => splitPane('right', w.id)),
         w.agents ? '' : btn('⬓', 'split: a new pane below (prefix -)', () => splitPane('down', w.id)),
+        x && A.speechButtons ? A.speechButtons(w.term) : '',
         btn(zoomed ? '⤡' : '⤢', zoomed ? 'back (prefix z)' : 'zoom (prefix z)', () => zoom(w.id)),
         !w.agents || x?.kind === 'shell' ? btn('×', w.agents ? 'end this shell' : 'close the pane (prefix x)', () => closePane(w.id)) : '',
       ),

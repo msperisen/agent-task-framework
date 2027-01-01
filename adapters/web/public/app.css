@@ -457,6 +457,20 @@ pre.raw > div { white-space: pre-wrap; word-break: break-all; }
 #term-title { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 #term-title .sep { color: var(--surface2); }
 #tbody { position: relative; flex: 1; min-height: 0; }
+/* voice input (speech/): the buttons in a terminal's header, the draft under the terminal */
+.sp-btns { display: inline-flex; align-items: center; flex: none; }
+.sp-btns[hidden] { display: none; }
+.icon.sp-lang { font-size: 11px; font-weight: 600; }
+.icon.sp-mic { display: inline-flex; padding: 3px 5px; }
+.icon.sp-mic.loading, .icon.sp-mic.ending { color: var(--accent); opacity: .6; }
+.icon.sp-mic.on { color: var(--crust); background: var(--red); animation: sp-on 1.6s ease-in-out infinite; }
+@keyframes sp-on { 50% { opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .icon.sp-mic.on { animation: none; } }
+.sp-has > .term, .sh-pb.sp-has > .term { bottom: 88px; } /* the draft's fixed height: the program is resized once, not per line */
+.sp-draft { position: absolute; left: 0; right: 0; bottom: 0; height: 84px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px 4px; background: var(--mantle); border-top: 1px solid var(--accent); z-index: 2; }
+.sp-text { flex: 1; min-height: 0; resize: none; border: 0; outline: 0; padding: 0; background: none; color: var(--fg); font: inherit; font-size: 13px; line-height: 1.4; }
+.sp-hint { flex: none; font-size: 11px; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-langs { display: grid; gap: 6px; }
 #term-list { overflow: auto; background: var(--mantle); border-left: 1px solid var(--line); padding-bottom: 10px; }
 .tl-grp { padding: 2px 0 6px; }
 .tl-grp + .tl-grp { border-top: 1px solid var(--line); }

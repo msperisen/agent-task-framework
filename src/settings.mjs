@@ -36,6 +36,10 @@ export const SETTINGS = [
   { scope: 'user', group: 'The web UI', path: ['web', 'quota'], type: 'bool', default: true, label: 'Copilot allowance in the top bar', help: 'How much of your Copilot allowance this month is used (AI credits), as GitHub tells its editors: asked every 5 minutes with the Copilot login pi or opencode saved on this machine (sent to GitHub only). Off: not asked.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'quota_view'], type: 'choice', choices: ['bar', 'pie'], default: 'bar', label: 'The allowance as', help: 'bar: a bar with the numbers (165 / 300 cr); pie: a small pie with the share used (55%), the numbers when hovered. Without a limit of your own (pooled) there is no share: what you used, either way. Applies at once.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'prefix'], type: 'text', default: 'ctrl+b', label: 'Prefix key', help: 'Pressed before a key, as in herdr and tmux: Shells’ keys (ctrl+b v splits a pane), Files’ panes, the terminal panel taller (ctrl+b z). ctrl, alt or cmd with a key, e.g. ctrl+b, ctrl+s, alt+a. Pressed twice, the terminal gets it. Applies at once.' },
+  { scope: 'user', group: 'Voice input', path: ['web', 'speech'], type: 'bool', default: false, label: 'Voice input', help: 'A microphone in the terminals’ headers: speak to a coordinator, an agent or a shell. What you say is recognized in this browser (tinyasr) and goes nowhere else; it waits in a draft until you send it. Applies at once.' },
+  { scope: 'user', group: 'Voice input', path: ['web', 'speech_language'], type: 'choice', choices: ['de', 'en'], labels: { de: 'German', en: 'English' }, default: null, label: 'You speak', help: 'One language at a time (also in the terminals’ headers). Not set: the browser’s, else English.' },
+  { scope: 'user', group: 'Voice input', path: ['web', 'speech_words'], type: 'text', default: '', label: 'Words to expect', help: 'Names and terms you use, commas between them (Merge Request, Backend): recognized more often. A few: with many, wrong ones turn up.' },
+  { scope: 'user', group: 'Voice input', path: ['web', '$speech'], type: 'speech', default: null, label: 'Languages', help: 'Downloaded once from tinyasr’s GitHub repository (Apache-2.0), checked, for every browser. While you speak, it takes about 100 MB of the browser’s memory; two minutes after, none.' },
   { scope: 'user', group: 'New plans', path: ['coordinator', 'name'], type: 'text', default: 'hannibal', label: 'Coordinators’ name', help: 'What the coordinators ATF starts are called: their name on the plan, in its log and in the terminals (lowercase letters, digits, - _). For plans from now on; a plan keeps the coordinator it has.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'projects_dir'], type: 'text', default: '~/atf/projects', label: 'Projects folder', help: 'Where “New plan” makes a new project: a folder of its own per plan, for its documents and the worktrees its agents work in. An absolute path or one starting with ~.' },
   { scope: 'user', group: 'The web UI', path: ['web', 'places'], type: 'places', default: null, label: 'More places for new projects', help: 'Other folders a new project can go in, besides the Projects folder (picked on the “New plan” page). atf-web’s only.' },
@@ -207,7 +211,7 @@ export function checkChange(scope, { path: p, value }, { themes = [], extra = []
         }
     return lines;
   }
-  if (s?.type === 'teamcheck' || s?.type === 'backup') throw bad('not a setting');
+  if (s?.type === 'teamcheck' || s?.type === 'backup' || s?.type === 'speech') throw bad('not a setting');
   if (s?.type === 'workspaces') {
     if (!Array.isArray(value) || !value.every((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(x))) throw bad('a list of workspace names');
     return [...new Set(value)].sort();

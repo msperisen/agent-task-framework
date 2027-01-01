@@ -200,6 +200,7 @@ async function edit(v, p, value) {
     if (v.scope === 'user' && k === 'web.theme') ctx.applyTheme(value || 'macchiato');
     if (v.scope === 'user' && k === 'web.vi_mode') setVi(value === true);
     if (v.scope === 'user' && (k === 'web.quota' || k === 'web.quota_view')) ctx.quotaChanged?.();
+    if (v.scope === 'user' && k.startsWith('web.speech')) ctx.speechChanged?.();
     if (v.scope === 'user' && k === 'web.prefix') ctx.prefixChanged?.(value);
     if (v.scope === 'user' && k === 'web.workspaces_off') ctx.workspacesChanged?.();
     if (p[0] === 'web' && p[1] === 'workspaces' && p.length === 4) ctx.workspaceSettingsChanged?.(p[2]);
@@ -250,6 +251,7 @@ function settingRow(v, s) {
   if (s.path[0] === 'team' && s.path[1] !== 'enabled' && v.scope === 'user' && valueOf(v.rt, ['team', 'enabled']) !== true) return '';
   if (s.type === 'teamcheck') return teamCheck(v, s);
   if (s.type === 'backup') return backupPanel(v, s);
+  if (s.type === 'speech') return speechModels(v, s);
   const rt = v.rt;
   const cur = valueOf(rt, s.path);
   const shown = cur === undefined ? s.default : cur;
@@ -285,6 +287,41 @@ function settingRow(v, s) {
     ctl = h('span', { class: 'tx' }, h('input', { class: 'field', 'data-k': k, value: cur ?? '', placeholder: s.default ? `default: ${s.default}` : '', list: s.suggest ? `dl-${keyOf(s.path)}` : null, spellcheck: 'false', onchange: (e) => set(e.target.value.trim() === '' ? null : e.target.value) }), list);
   }
   return row(s.label, ctl, st, st.err ?? s.help, cur !== undefined ? () => edit(v, s.path, null) : null, !!st.err);
+}
+/** Settings › Voice input › Languages: what is downloaded, how far one is, remove it. */
+function speechModels(v, s) {
+  const rt = v.rt;
+  const load = () =>
+    api('speech')
+      .then((x) => (rt.speech = x))
+      .catch((e) => (rt.speech = { languages: [], error: e.message }))
+      .finally(() => {
+        // only this row: the rest of the form may be in use
+        const old = rt.speechEl;
+        if (old?.isConnected) old.replaceWith(speechModels(v, s));
+        ctx.speechChanged?.();
+        clearTimeout(rt.speechT);
+        if (rt.speech.languages.some((l) => l.download && !l.download.error)) rt.speechT = setTimeout(load, 750);
+      });
+  if (rt.speech === undefined) (rt.speech = null), load();
+  const act = (what, l) => api(what, { language: l.id }).catch((e) => toast(e.message, true)).then(load);
+  const d = rt.speech;
+  const one = (l) => {
+    const dl = l.download;
+    return h(
+      'div',
+      {},
+      `${l.installed ? '✓ ' : ''}${l.name} `,
+      l.installed
+        ? h('button', { class: 'btn', title: `delete its model from ${d.dir} (other programs may use it, too)`, onclick: () => act('speech-remove', l) }, 'Remove')
+        : dl && !dl.error
+          ? h('span', { class: 'meta' }, `${Math.floor((100 * dl.loaded) / (dl.total || 1))} %`)
+          : h('button', { class: 'btn', title: `into ${d.dir}`, onclick: () => act('speech-download', l) }, `${dl?.error ? 'Again' : 'Download'} (${l.mb} MB)`),
+      dl?.error ? h('span', { class: 'meta err' }, ` ${dl.error}`) : '',
+    );
+  };
+  const ctl = h('div', { class: 'sp-langs' }, !d ? h('span', { class: 'meta' }, 'loading…') : d.error ? h('span', { class: 'meta err' }, d.error) : d.languages.map(one));
+  return (rt.speechEl = row(s.label, ctl, '', `${s.help}${d?.dir ? ` In ${d.dir}.` : ''}`));
 }
 /** Settings › Team › Check: atf team check, its steps as they came out (saved settings: save first). */
 function teamCheck(v, s) {

@@ -67,7 +67,7 @@ const theme = () => Object.fromEntries(THEME_KEYS.map((k) => [k === 'selection' 
  * `onKey(e, id)`: a key pressed in terminal `id`, before it: true takes it (the terminal does
  * not get it; a workspace's prefix key, docs/shells-design.md).
  */
-export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, onKey = () => false, gpu = () => true, pointerX = () => 0 } = {}) {
+export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = () => {}, onKey = () => false, gpu = () => true, pointerX = () => 0, onPlace = () => {} } = {}) {
   let ws = null;
   const open = new Map(); // session id -> {term, fit, el, attached, size}
   const send = (m) => (m.op !== 'input' && m.op !== 'list' && note(m.op, m.id, m.cols ? `${m.cols}x${m.rows}` : ''), ws?.readyState === 1 && ws.send(JSON.stringify(m)));
@@ -332,6 +332,7 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
       for (const el of host.querySelectorAll(':scope > .term')) el.classList.toggle('on', el === t.el);
       realize(t, id);
       attach(id, t);
+      onPlace();
       requestAnimationFrame(() => {
         // not attached yet (its history on the way): the panel's width already, not xterm's 80
         if (!t.attached && !t.mirror && t.el.offsetWidth) t.fit.fit();
@@ -383,6 +384,10 @@ export function createTerms({ onLeave = () => {}, onState = () => {}, onFocus = 
     },
     /** Type `data` into session `id` (as if typed in its terminal). */
     input: (id, data) => (ensure(id), send({ op: 'input', id, data })),
+    /** Paste `text` into session `id` (bracketed when its program asked for it). */
+    paste: (id, text) => ensure(id).term.paste(text),
+    /** The element session `id` is on screen in, or null. */
+    shownIn: (id) => { const t = open.get(id); return t && onScreen(t.el) ? t.el.parentNode : null; },
     /** Where session `id` shows now (its element's parent), or null. */
     hostOf: (id) => open.get(id)?.el.parentNode ?? null,
     /** Stop watching sessions that are gone (detaches from them). */
