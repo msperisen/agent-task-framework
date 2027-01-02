@@ -1470,7 +1470,7 @@ export async function startWebServer({ port = 7420, host = '127.0.0.1', token = 
       }
       case 'GET /api/speech': {
         const w = readScope('user').data?.web ?? {};
-        return json(res, 200, { on: w.speech === true, lang: w.speech_language ?? null, words: w.speech_words ?? '', ...speech.list() });
+        return json(res, 200, { on: w.speech === true, lang: w.speech_language ?? null, words: w.speech_words ?? '', release: w.speech_release ?? 'send', ...speech.list() });
       }
       case 'POST /api/speech-download':
         return json(res, 200, speech.download((await readBody(req)).language));

@@ -3,12 +3,14 @@
 // typed into the program while one speaks: the recognizer changes its last words until a
 // sentence ends, and what a program has read cannot be taken back. ⏎ hands the draft over, as
 // a paste: to a coordinator or agent it is sent, in a shell it waits at the prompt (a misheard
-// command must not run by itself).
+// command must not run by itself). The microphone can also be held while one speaks: letting
+// go is the ⏎.
 
 import { h, api, toast, menu } from '../util.js';
 import { Voice } from './voice.js';
 import { Dictation } from './dictation.js';
 import { oneLine, chosen } from './text.js';
+import { holding } from './hold.js';
 
 const MIC = '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg>';
 
@@ -17,13 +19,14 @@ const MIC = '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke=
  * when it has ended. `openSettings()`: where the models are downloaded.
  */
 export function createSpeech({ terms, kind, openSettings }) {
-  let S = null; // /api/speech: {on, lang, words, rev, languages}
+  let S = null; // /api/speech: {on, lang, words, release, rev, languages}
   let target = null; // the terminal spoken to
   const drafts = new Map(); // terminal id -> {el, ta, hint, into: Dictation}
   const buttons = new Map(); // a header's buttons -> their terminal
   const voice = new Voice({
     onWords: (words) => dictated(words),
     onState: () => update(),
+    onDone: () => talked(),
     onError: (text, kind = 'error') => toast(text, kind === 'error'),
   });
   addEventListener('pagehide', () => voice.stop());
@@ -40,7 +43,7 @@ export function createSpeech({ terms, kind, openSettings }) {
   function buttonsFor(id) {
     const keep = (e) => e.preventDefault(); // the keyboard stays where it is
     const l = h('button', { class: 'icon sp-lang', onmousedown: keep, onclick: (e) => (e.stopPropagation(), pickLang(e)) });
-    const m = h('button', { class: 'icon sp-mic', onmousedown: keep, onclick: (e) => (e.stopPropagation(), toggle(id)) });
+    const m = h('button', { class: 'icon sp-mic', onmousedown: keep, oncontextmenu: keep, onpointerdown: (e) => press(id, e), onclick: (e) => (e.stopPropagation(), !e.detail && toggle(id)) }); // (a click without a press: the keyboard)
     m.innerHTML = MIC; // constant markup above
     const el = h('span', { class: 'sp-btns' }, l, m);
     buttons.set(el, id);
@@ -56,7 +59,7 @@ export function createSpeech({ terms, kind, openSettings }) {
     l.title = `You speak ${now?.name ?? '?'} (click: another language)`;
     m.className = `icon sp-mic ${st}`;
     m.setAttribute('aria-pressed', String(st === 'on' || st === 'loading'));
-    m.title = { off: `voice input: speak to this terminal (${now?.name ?? 'no language'})`, loading: 'listening; the recognizer still loads (click: stop)', on: 'listening (click or esc: stop)', ending: 'the last words…' }[st];
+    m.title = { off: `voice input: speak to this terminal (${now?.name ?? 'no language'}). Click: it listens; hold: until you let go${S.release === 'keep' ? '' : ', then it is handed over'}`, loading: 'listening; the recognizer still loads (click: stop)', on: 'listening (click or esc: stop)', ending: 'the last words…' }[st];
   }
   function update() {
     for (const [el, id] of buttons) el.isConnected ? paint(el, id) : buttons.delete(el);
@@ -91,6 +94,44 @@ export function createSpeech({ terms, kind, openSettings }) {
     }
     if (voice.state !== 'off') { again = id; return; } // the last words for the other terminal first
     start(id);
+  }
+  let talk = null; // the microphone held: {id, send}
+  /** The microphone pressed: a click listens until the next one, held it listens while it is. */
+  function press(id, e) {
+    if (e.button !== 0) return;
+    if (voice.active && target === id) return toggle(id);
+    const before = drafts.get(id)?.ta.value ?? '';
+    const t = (talk = { id, whole: !before.trim(), send: false });
+    holding(window, e.pointerId, {
+      release: ({ quick, lost }) => {
+        if (talk !== t) return;
+        if (quick) { talk = null; return update(); }
+        if (again === id) again = null; // not even begun (the last words for another terminal)
+        // only a message said as a whole: what the draft held already may not be finished
+        t.send = !lost && t.whole && S?.release !== 'keep';
+        if (target === id) voice.stop();
+        if (voice.state !== 'ending') talked();
+      },
+      cancel: () => {
+        if (talk !== t) return;
+        talk = null;
+        if (again === id) again = null;
+        if (t.whole) { discard(id); return terms.focus(id); }
+        if (target === id) voice.cancel();
+        const d = drafts.get(id);
+        if (d) d.ta.value = before;
+      },
+    });
+    toggle(id);
+  }
+  /** Stopped, the last words in: what was said while the microphone was held is handed over. */
+  function talked() {
+    const t = talk;
+    talk = null;
+    const d = t && drafts.get(t.id);
+    if (!d) return;
+    if (!oneLine(d.ta.value)) { discard(t.id); terms.focus(t.id); }
+    else if (t.send) hand(t.id, kind(t.id) === 'agent');
   }
   function start(id) {
     if (!S?.on) return openSettings();
@@ -138,6 +179,10 @@ export function createSpeech({ terms, kind, openSettings }) {
   }
   function hint(id, d) {
     const on = target === id && voice.active;
+    if (on && talk?.id === id) {
+      d.note.textContent = `let go: ${talk.whole && S?.release !== 'keep' ? (kind(id) === 'agent' ? 'send' : 'insert (it does not run)') : 'keep it here'} · esc: as if nothing was said`;
+      return;
+    }
     d.note.textContent = `${kind(id) === 'agent' ? '⏎ send · ⇧⏎ only insert' : '⏎ insert (it does not run)'} · esc ${on ? 'stop listening' : 'discard'}`;
   }
   /** The draft into its terminal, as a paste; `submit`: and sent. */

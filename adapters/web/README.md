@@ -331,6 +331,10 @@ have the language (click: another one) and a microphone.
 - **`⏎`** hands the draft over, as a paste. To a coordinator or an agent it is sent, and it
   goes on listening for the next message (`⇧⏎`: only inserted). In a shell it is only
   inserted, at the prompt: a misheard command does not run by itself.
+- **Push to talk:** hold the microphone while you speak; letting go is the `⏎`, once the last
+  words are in (Settings: or it keeps them in the draft). Not when the draft held text already,
+  or when the window lost the focus meanwhile: then they stay in the draft. `esc` while you
+  hold it: as if nothing was said.
 - **`esc`** stops listening, then discards the draft. A draft stays with its terminal; when
   that goes off screen, or after a minute without words, the microphone goes off.
 - **Words to expect** (Settings): a few names and terms you use. English terms in a German

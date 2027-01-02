@@ -10,6 +10,7 @@ import { Transcript, textOf } from '../adapters/web/public/speech/core.js';
 import { Dictation } from '../adapters/web/public/speech/dictation.js';
 import { oneLine, chosen } from '../adapters/web/public/speech/text.js';
 import { checkChange } from '../src/settings.mjs';
+import { holding, QUICK } from '../adapters/web/public/speech/hold.js';
 import { micProblem } from '../adapters/web/public/speech/voice.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'atf-speech-'));
@@ -154,5 +155,33 @@ test('the settings are checked', () => {
   assert.equal(set('speech_language', 'de'), 'de');
   assert.throws(() => set('speech_language', 'xx'));
   assert.equal(set('speech_words', 'Merge Request, Backend'), 'Merge Request, Backend');
+  assert.equal(set('speech_release', 'keep'), 'keep');
+  assert.throws(() => set('speech_release', 'run'));
   assert.throws(() => set('$speech', 'x'), /not a setting/);
+});
+
+test('the microphone held: a click, a release, lost, cancelled; once', () => {
+  const press = () => {
+    const win = new EventTarget(), got = [];
+    let at = 1000;
+    holding(win, 7, { now: () => at, release: (r) => got.push(r), cancel: () => got.push('cancel') });
+    const fire = (type, props = {}) => { const e = Object.assign(new Event(type, { cancelable: true }), props); win.dispatchEvent(e); return e; };
+    return { got, fire, wait: (ms) => { at += ms; } };
+  };
+  let p = press();
+  p.wait(QUICK - 1); p.fire('pointerup', { pointerId: 7 }); p.fire('pointerup', { pointerId: 7 });
+  assert.deepEqual(p.got, [{ quick: true, lost: false }]);
+  p = press();
+  p.wait(QUICK); p.fire('pointerup', { pointerId: 8 });
+  assert.deepEqual(p.got, [], 'another finger');
+  p.fire('pointerup', { pointerId: 7 }); p.fire('blur');
+  assert.deepEqual(p.got, [{ quick: false, lost: false }]);
+  p = press();
+  p.wait(2000); p.fire('blur');
+  assert.deepEqual(p.got, [{ quick: false, lost: true }]);
+  p = press();
+  p.fire('keydown', { key: 'a' });
+  assert.equal(p.fire('keydown', { key: 'Escape' }).defaultPrevented, true);
+  p.fire('pointerup', { pointerId: 7 });
+  assert.deepEqual(p.got, ['cancel']);
 });

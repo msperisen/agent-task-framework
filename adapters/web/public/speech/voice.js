@@ -18,9 +18,10 @@ const micError = (e) => ({
 }[e.name] || `Microphone: ${e.message}`);
 
 export class Voice {
-  /** `onWords(words)`: all words so far; `onState()`: `state` changed; `onError(text)`. */
-  constructor({ onWords, onState, onError }) {
-    Object.assign(this, { onWords, onState, onError });
+  /** `onWords(words)`: all words so far; `onState()`: `state` changed; `onDone()`: stopped, and
+   *  the last words are in; `onError(text)`. */
+  constructor({ onWords, onState, onError, onDone = () => {} }) {
+    Object.assign(this, { onWords, onState, onError, onDone });
     this.state = 'off'; // 'off' | 'loading' (it already listens) | 'on' | 'ending' (the last words)
     this.id = 0;
     this.worker = null;
@@ -64,7 +65,7 @@ export class Voice {
     if (m.type === 'ready' && this.state === 'loading') this.set('on');
     if (m.type === 'reset') this.resetting = false;
     if (m.type === 'words' && !this.resetting) { if (this.active) this.idle(); this.onWords(m.words); }
-    if (m.type === 'done') this.set('off');
+    if (m.type === 'done') { this.set('off'); this.onDone(); }
     if (m.type === 'error') this.fail(`Voice input: ${m.error}`);
   }
   /** The microphone; `processed`: with the browser's gain and noise control (the recognizer does better without). */
